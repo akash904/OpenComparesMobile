@@ -3,6 +3,7 @@ package com.opencompares.android.ui
 import android.Manifest
 import android.os.Build
 import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -65,7 +66,10 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.toMutableStateList
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -256,6 +260,45 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
             }
         }
     }
+    // Back goes to the previous screen: the chat is home, the sites grid and a site full screen
+    // are on top of it. Dialogs and sheets close themselves first.
+    val screen = when {
+        showChat -> SCREEN_CHAT
+        viewModel.fullScreenPane != null -> SCREEN_FULL + viewModel.fullScreenPane
+        else -> SCREEN_GRID
+    }
+    val backStack = rememberSaveable(saver = listSaver(save = { it.toList() }, restore = { it.toMutableStateList() })) {
+        mutableStateListOf<String>()
+    }
+    var lastScreen by rememberSaveable { mutableStateOf(screen) }
+    LaunchedEffect(screen) {
+        if (screen == lastScreen) return@LaunchedEffect
+        backStack.replaceWith(backStackAfter(backStack, from = lastScreen, to = screen))
+        lastScreen = screen
+    }
+    BackHandler(enabled = backStack.isNotEmpty() || setupSite != null) {
+        // Setting up a site was started from the chat: Back ends it there.
+        if (setupSite != null) {
+            endSetup()
+            return@BackHandler
+        }
+        val previous = backStack.removeLastOrNull() ?: return@BackHandler
+        // Recorded first, so the change below isn't taken for a new step forward.
+        lastScreen = previous
+        when {
+            previous == SCREEN_CHAT -> showChat = true
+            previous == SCREEN_GRID -> {
+                viewModel.exitFullscreen()
+                showChat = false
+            }
+            else -> {
+                val key = previous.removePrefix(SCREEN_FULL)
+                if (viewModel.visibleProviders.any { it.key == key }) viewModel.openFullscreen(key) else viewModel.exitFullscreen()
+                showChat = false
+            }
+        }
+    }
+
     val chatGptViewModel: ChatGptViewModel = viewModel()
     val chatGptState by chatGptViewModel.state.collectAsStateWithLifecycle()
     val runSearch: () -> Unit = {
@@ -538,6 +581,11 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
 }
 
 private val CONNECTED_DOT = androidx.compose.ui.graphics.Color(0xFF2E7D32)
+
+private fun <T> MutableList<T>.replaceWith(items: List<T>) {
+    clear()
+    addAll(items)
+}
 
 /** The share of the screen the live sites take while the shopper watches them work; the chat keeps the rest. */
 private const val WATCH_STRIP_SHARE = 0.56f
