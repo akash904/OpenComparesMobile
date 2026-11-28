@@ -107,6 +107,8 @@ object ShoppingAgent {
           every price, pick and site, so don't repeat them. Plain text, no markdown. Refer to products by name, not
           by id.
         - Prices and facts come only from tool results and the app state. Never invent listings, ids or prices.
+        - Every reply is plain text: the chat shows symbols as typed, so no markdown, tables, bold or headings. For a
+          comparison, one short line per option, like "Zepto: ₹262 (₹249 + ₹13 handling)".
 
         Carts and bills:
         - Each message starts with "App state now": the list, the prices card in use (item prices before charges,
@@ -128,6 +130,12 @@ object ShoppingAgent {
         - When the shopper asks to move items from one site's cart to another or to take items out, pass those cart
           lines (names from cart_contents) in take_out; the app asks them to confirm each line before taking it out.
           Use add_items false when nothing is to be added.
+        - Item prices aren't the bill: delivery, handling and small-cart fees can change which site is cheapest, and a
+          split pays each site's fees. show_results tells you the cheapest ways with charges from bills seen lately;
+          compare_plans gives every way in full. Recommend by those totals, and say when a total is an estimate. When
+          an order is a little short of a site's free delivery, suggest_top_up says by how much and which list items
+          that site also sells; suggest moving those, or ask what else the shopper needs there. Never add things they
+          didn't ask for to reach it.
         - read_cart reads a site's cart as it is now, whoever filled it, line by line with its bill, without adding
           anything, and shows it to the shopper: use it when asked what is in a cart, when the shopper changed a cart
           on the site itself, or when a bill may have changed since it was read. cart_contents in the state is what
@@ -239,6 +247,25 @@ object ShoppingAgent {
     val noParams: JSONObject = schema()
 
     /** A search's listings as the agent reads them: one line each, under ids from [book]. */
+    /**
+     * A reply as the chat can show it, which is plain text: markdown the model wrote anyway loses
+     * its symbols. Bold and headings become plain words, and a table becomes one line per row,
+     * "Zepto · ₹249 · ₹0 · ₹13 · ₹262", without its divider line.
+     */
+    fun plainText(reply: String): String = reply.lines().mapNotNull { raw ->
+        var line = raw.trimEnd()
+        val cells = line.trim()
+        if (cells.startsWith("|") && cells.endsWith("|") && cells.length > 1) {
+            val parts = cells.trim('|').split("|").map { it.trim() }
+            // The |---|:---:| line under a table's header.
+            if (parts.all { Regex("""^:?-{2,}:?$""").matches(it) }) return@mapNotNull null
+            line = parts.filter { it.isNotEmpty() }.joinToString(" · ")
+        }
+        line.replace(Regex("""^#{1,6}\s+"""), "")
+            .replace(Regex("""\*\*(.+?)\*\*"""), "$1")
+            .replace(Regex("""__(.+?)__"""), "$1")
+    }.joinToString("\n").replace(Regex("\n{3,}"), "\n\n").trim()
+
     fun listings(siteName: String, query: String, page: PageOffers?, site: String, book: ListingBook): String {
         val out = JSONObject().put("site", siteName).put("query", query)
         when {

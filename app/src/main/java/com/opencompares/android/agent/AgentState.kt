@@ -2,7 +2,10 @@ package com.opencompares.android.agent
 
 import com.opencompares.android.shopping.BasketResult
 import com.opencompares.android.shopping.CartComparison
+import com.opencompares.android.shopping.BuyPlan
 import com.opencompares.android.shopping.CartContents
+import com.opencompares.android.shopping.PlanCalculator
+import com.opencompares.android.shopping.PlanPart
 import com.opencompares.android.shopping.SiteCart
 import com.opencompares.android.shopping.WantedItem
 import org.json.JSONArray
@@ -206,8 +209,45 @@ object AgentState {
             .put("app_items_taken_out_since", takenOut.any { it === cart })
     }
 
+    /** compare_plans: ways to buy the list, cheapest first, with each site's charges as far as they are known. */
+    fun plans(plans: List<BuyPlan>, siteName: (String) -> String, nowMillis: Long): JSONObject = JSONObject()
+        .put(
+            "about",
+            "Ways to buy the prices card's items, cheapest first, item prices plus each site's charges estimated from " +
+                "bills it showed lately. charges_known false: no bill from that site yet, so its charges count as 0 and " +
+                "the total is too low. sure false: partly a guess. Only a filled cart's bill is exact."
+        )
+        .put("plans", JSONArray().apply {
+            plans.take(MAX_PLANS).forEach { plan ->
+                put(
+                    JSONObject()
+                        .put("how", if (plan.split) "Split: " + PlanCalculator.describe(plan, siteName) else "All on " + siteName(plan.parts.single().providerKey))
+                        .put("total", rupees(plan.total))
+                        .put("missing", JSONArray(plan.missing.map { it.name }))
+                        .put("parts", JSONArray().apply { plan.parts.forEach { put(part(it, siteName, nowMillis)) } })
+                )
+            }
+        })
+
+    fun part(p: PlanPart, siteName: (String) -> String, nowMillis: Long): JSONObject {
+        val f = p.fees
+        return JSONObject()
+            .put("site", siteName(p.providerKey))
+            .put("items", JSONArray(p.lines.map { (item, o) -> "${item.name}: ${o.offer.name} ×${o.packs}" }))
+            .put("items_cost", rupees(p.goods))
+            .put("charges_known", f != null)
+            .put("charges", f?.let { rupees(it.charges) } ?: JSONObject.NULL)
+            .put("delivery", f?.let { rupees(it.delivery) } ?: JSONObject.NULL)
+            .put("sure", f?.sure ?: false)
+            .put("free_delivery_above", f?.freeDeliveryAbove?.let { rupees(it) } ?: JSONObject.NULL)
+            .put("short_of_free_delivery", f?.shortOfFreeDelivery?.let { rupees(it) } ?: JSONObject.NULL)
+            .put("fees_from_bill_hours_ago", f?.let { (nowMillis - it.fromMillis) / 3_600_000 } ?: JSONObject.NULL)
+    }
+
+    private const val MAX_PLANS = 6
+
     /** Whole rupees when there are no paise, so the agent reads 460, not 460.0. */
-    private fun rupees(amount: Double): Any {
+    fun rupees(amount: Double): Any {
         val paise = (amount * 100).roundToLong()
         return if (paise % 100 == 0L) paise / 100 else paise / 100.0
     }

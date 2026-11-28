@@ -69,6 +69,7 @@ import com.opencompares.android.prices.Offer
 import com.opencompares.android.prices.formatRupees
 import com.opencompares.android.shopping.BasketResult
 import com.opencompares.android.shopping.CartComparison
+import com.opencompares.android.shopping.FeeEstimate
 import com.opencompares.android.shopping.QuickReplies
 import com.opencompares.android.shopping.QuickReply
 import com.opencompares.android.shopping.SiteCart
@@ -304,7 +305,8 @@ fun ShoppingChat(
                             } else null,
                             onCheckTotals = if (entry.id == lastResultId && work == ShoppingWork.Idle) {
                                 { confirming = entry.result }
-                            } else null
+                            } else null,
+                            charges = session::chargesFor
                         )
                         is ChatEntry.CartCard -> CartCard(
                             comparison = entry.comparison,
@@ -719,7 +721,9 @@ private fun ResultCard(
     /** Asks to fill one site's cart; null on older prices, or while busy. */
     onFillSite: ((String) -> Unit)?,
     /** Asks to fill every site's cart, to compare the bills; null on older prices, or while busy. */
-    onCheckTotals: (() -> Unit)?
+    onCheckTotals: (() -> Unit)?,
+    /** A site's likely charges on an order of so much, from its recent bills; null if none is known. */
+    charges: (String, Double) -> FeeEstimate? = { _, _ -> null }
 ) {
     val result = entry.result
     // One decision first: where to buy, what it costs, why, what goes in, and one button. The
@@ -728,7 +732,7 @@ private fun ResultCard(
     val withItems = result.sites.count { it.found.isNotEmpty() }
     var open by rememberSaveable(entry.id) { mutableStateOf(false) }
     ChatCard {
-        Headline(result, pick, siteName)
+        Headline(result, pick, siteName, charges)
         entry.warnings.forEach {
             Spacer(Modifier.height(4.dp))
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -806,9 +810,38 @@ private fun headlineSite(result: BasketResult): SiteTotal? {
     return result.bestSingleSite
 }
 
+/**
+ * What the headline site's order would come to with its charges, from its recent bills: the
+ * estimate, how far from free delivery, and another complete site that is cheaper once both
+ * sites' charges are counted. Nothing when no bill from that site is known.
+ */
+@Composable
+private fun WithCharges(result: BasketResult, pick: SiteTotal, siteName: (String) -> String, charges: (String, Double) -> FeeEstimate?) {
+    val fee = charges(pick.providerKey, pick.subtotal) ?: return
+    val name = siteName(pick.providerKey)
+    Text(
+        "About ${formatRupees(fee.total)} with ${if (fee.charges < 0.5) "no charges" else "${formatRupees(fee.charges)} in charges"}, " +
+            "going by your last $name bill" + if (fee.sure) "" else " (partly a guess)",
+        style = MaterialTheme.typography.bodySmall
+    )
+    fee.shortOfFreeDelivery?.let { gap ->
+        Text("${formatRupees(gap)} more on $name for free delivery (saves ${formatRupees(fee.delivery)}).", style = MaterialTheme.typography.bodySmall)
+    }
+    val cheaper = result.sites.filter { it.complete && it.found.isNotEmpty() && it.providerKey != pick.providerKey }
+        .mapNotNull { s -> charges(s.providerKey, s.subtotal)?.let { s to it } }
+        .minByOrNull { it.second.total }
+        ?.takeIf { it.second.total < fee.total - 0.5 }
+    cheaper?.let { (s, f) ->
+        Text(
+            "With charges, ${siteName(s.providerKey)} comes to about ${formatRupees(f.total)}: ${formatRupees(fee.total - f.total)} less.",
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
+        )
+    }
+}
+
 /** "Buy on Blinkit: ₹320 for both items", why, and the cheapest site when it is another one. */
 @Composable
-private fun Headline(result: BasketResult, pick: SiteTotal?, siteName: (String) -> String) {
+private fun Headline(result: BasketResult, pick: SiteTotal?, siteName: (String) -> String, charges: (String, Double) -> FeeEstimate?) {
     val recommended = result.recommended
     val bold = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
     when {
@@ -825,6 +858,7 @@ private fun Headline(result: BasketResult, pick: SiteTotal?, siteName: (String) 
                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
                 )
             }
+            WithCharges(result, pick, siteName, charges)
         }
         recommended != null -> {
             Text("Split the order: ${formatRupees(result.cheapestSplitTotal)}", style = bold, color = MaterialTheme.colorScheme.primary)

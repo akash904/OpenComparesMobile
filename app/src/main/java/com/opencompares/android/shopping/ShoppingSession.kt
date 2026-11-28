@@ -195,8 +195,25 @@ class ShoppingSession(
     private val scripts: PageScripts,
     private val debugLog: Boolean,
     /** Debug builds: where tests may leave a file to check by hand. Null in release builds. */
-    private val debugDir: java.io.File? = null
+    private val debugDir: java.io.File? = null,
+    /** Where the charges seen on sites' bills are kept between runs, on the phone only; null keeps them in memory. */
+    private val feeFile: java.io.File? = null
 ) {
+    /** The charges each site showed on bills read lately, to tell what an order would cost there before filling. */
+    private val fees: FeeBook = runCatching { feeFile?.takeIf { it.exists() }?.readText()?.let { FeeBook.parse(JSONArray(it)) } }
+        .getOrNull() ?: FeeBook()
+
+    /** Notes a bill's charges in [fees], and keeps them on the phone. */
+    private fun noteFees(site: String, bill: Bill) {
+        val obs = FeeObservation.of(site, bill, System.currentTimeMillis()) ?: return
+        fees.record(obs)
+        val file = feeFile ?: return
+        val json = fees.toJson().toString()
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { file.writeText(json) } }
+    }
+
+    /** What [site] would likely charge on top of items costing [goods], from its recent bills; null if none is known. */
+    fun chargesFor(site: String, goods: Double): FeeEstimate? = fees.estimate(site, goods, System.currentTimeMillis())
     val entries = mutableStateListOf<ChatEntry>()
 
     /** Carts whose added items were taken out again, so they aren't taken out twice. */
@@ -587,6 +604,18 @@ class ShoppingSession(
                 ShoppingAgent.applyPlanParams
             ) { args -> agentApplyPlan(driver, auto, args) { run.filled = true } },
             AgentTool(
+                "compare_plans",
+                "Works out every way to buy the prices card's items (all on one site, or split) with each site's delivery, " +
+                    "handling and other charges as its recent bills showed them, cheapest first. Instant; touches no site.",
+                ShoppingAgent.noParams
+            ) { agentComparePlans(driver) },
+            AgentTool(
+                "suggest_top_up",
+                "For one site: how far its order (its real cart when read, else its part of the cheapest plan) is from free " +
+                    "delivery, and list items bought elsewhere that it also sells. Instant; touches no site.",
+                ShoppingAgent.siteParams
+            ) { args -> agentTopUp(driver, args) },
+            AgentTool(
                 "read_cart",
                 "Reads a site's cart as it is now, whoever filled it: every line (product, count, price, pack size, " +
                     "how many the app added in this chat and how many the shopper did) and its bill with all charges. " +
@@ -656,7 +685,7 @@ class ShoppingSession(
                 doneText(driver, step, found)?.let { runSteps += it }
             }
         }
-        val reply = result.text.trim()
+        val reply = ShoppingAgent.plainText(result.text)
         val asked = run.question
         when {
             // The question is the reply, with its answers as buttons.
@@ -789,6 +818,68 @@ class ShoppingSession(
         if (read == null) return out.put("error", "The cart page didn't load or its lines couldn't be read.").toString()
         add { ChatEntry.CartContentsCard(it, read) }
         return out.put("cart", AgentState.contents(read)).put("note", "The shopper sees this cart in the chat now.").toString()
+    }
+
+    /** The ways to buy [result], cheapest first, with each site's charges as its recent bills showed them. */
+    private fun plansFor(result: BasketResult): List<BuyPlan> = PlanCalculator.plans(result, ::chargesFor)
+
+    /** compare_plans: every way to buy the prices card's items, charges included as far as known. */
+    private fun agentComparePlans(driver: PaneDriver): String {
+        val result = lastResult ?: return JSONObject().put("error", "Nothing is shown yet: call show_results first.").toString()
+        val plans = plansFor(result)
+        if (plans.isEmpty()) return JSONObject().put("error", "No site has any of the items.").toString()
+        val unknown = plans.flatMap { it.parts }.filter { it.fees == null }.map { driver.siteName(it.providerKey) }.distinct()
+        return AgentState.plans(plans, driver::siteName, System.currentTimeMillis())
+            .put(
+                "unknown_charges",
+                if (unknown.isEmpty()) JSONObject.NULL
+                else "No recent bill from ${unknown.joinToString()}: their charges are unknown. Filling a cart there (apply_plan) shows them."
+            ).toString()
+    }
+
+    /**
+     * suggest_top_up: how far [site]'s order is from free delivery, and the list's items bought
+     * elsewhere that it also sells, to move there. The order is its real cart when read, else
+     * its part of the cheapest plan.
+     */
+    private fun agentTopUp(driver: PaneDriver, args: JSONObject): String {
+        val name = args.optString("site")
+        val site = siteKey(driver, driver.siteKeys, name)
+            ?: return JSONObject().put("error", "No site that is on is called $name.").toString()
+        val result = lastResult
+        val best = result?.let { plansFor(it).firstOrNull { p -> p.missing.isEmpty() } ?: plansFor(it).firstOrNull() }
+        val cart = cartContents[site]
+        val goods = cart?.bill?.goods ?: best?.parts?.firstOrNull { it.providerKey == site }?.goods ?: 0.0
+        val estimate = chargesFor(site, goods)
+        val out = JSONObject().put("site", driver.siteName(site))
+            .put("order_is", if (cart?.bill != null) "the real cart as last read" else "its part of the cheapest plan")
+            .put("items_cost", AgentState.rupees(goods))
+        if (estimate == null) {
+            return out.put("note", "No recent bill from ${driver.siteName(site)}, so its free-delivery amount is unknown. Read its cart (read_cart) or fill it to see.").toString()
+        }
+        out.put("delivery_now", AgentState.rupees(estimate.delivery))
+            .put("free_delivery_above", estimate.freeDeliveryAbove?.let { AgentState.rupees(it) } ?: JSONObject.NULL)
+            .put("short_by", estimate.shortOfFreeDelivery?.let { AgentState.rupees(it) } ?: JSONObject.NULL)
+        if (estimate.shortOfFreeDelivery == null) {
+            return out.put(
+                "note",
+                if (estimate.delivery <= 0.5) "Delivery is free for this order already." else "Where free delivery starts isn't known for this site."
+            ).toString()
+        }
+        val moves = if (result != null && best != null) PlanCalculator.topUpMoves(site, best, result) else emptyList()
+        return out.put("moves", JSONArray().apply {
+            moves.forEach { (item, o) ->
+                put(
+                    JSONObject().put("item", item.name).put("product_here", o.offer.name).put("cost_here", AgentState.rupees(o.cost))
+                        .put("now_bought_on", best?.parts?.firstOrNull { p -> p.lines.any { it.first.id == item.id } }?.let { driver.siteName(it.providerKey) } ?: JSONObject.NULL)
+                )
+            }
+        }).put(
+            "note",
+            "Moving items here may end delivery fees here, but check compare_plans: the other site's order shrinks too. If moves " +
+                "don't close the gap, ask the shopper what else they need that this site sells, and search it here; never add " +
+                "things they didn't ask for."
+        ).toString()
     }
 
     /** Reads a site's cart for the chat, line by line, and shows it there. Adds and removes nothing. */
@@ -1048,7 +1139,29 @@ class ShoppingSession(
         return "Shown to the shopper as a prices card: ${chosen.size} item${if (chosen.size == 1) "" else "s"}" +
             (if (missing.isEmpty()) "" else ", nothing picked for ${missing.joinToString()}") +
             (if (recommended == null) ", with no recommendation" else "") +
-            "." + nudge + " Otherwise reply to the shopper. Call show_results again only if the choice changes."
+            "." + nudge + withCharges(driver, result) + " Otherwise reply to the shopper. Call show_results again only if the choice changes."
+    }
+
+    /**
+     * For show_results: the cheapest ways to buy with each site's charges counted, from bills it
+     * showed lately, and whether the recommendation is still the cheapest once they are. Empty
+     * when no site's charges are known.
+     */
+    private fun withCharges(driver: PaneDriver, result: BasketResult): String {
+        val plans = plansFor(result).filter { it.missing.isEmpty() }
+        if (plans.none { it.feesKnown }) return ""
+        val top = plans.take(3).joinToString("; ") { p ->
+            (if (p.split) "split " + PlanCalculator.describe(p, driver::siteName) else "all on " + driver.siteName(p.parts.single().providerKey)) +
+                " about ${formatRupees(p.total)}" + if (p.feesKnown) "" else " (some charges unknown)"
+        }
+        val pick = result.recommended?.providerKey
+        val pickPlan = plans.firstOrNull { !it.split && it.parts.single().providerKey == pick }
+        val cheaper = plans.firstOrNull()?.takeIf { pickPlan != null && it !== pickPlan && it.feesKnown && it.total < pickPlan.total - 0.5 }
+        return " With charges from recent bills: $top." +
+            if (cheaper != null && pickPlan != null) {
+                " Counting charges, your recommended ${driver.siteName(pick!!)} (about ${formatRupees(pickPlan.total)}) isn't the cheapest: " +
+                    "say so in your reply, or call show_results again with the cheaper choice if the gap is worth it."
+            } else ""
     }
 
     /**
@@ -2382,6 +2495,7 @@ class ShoppingSession(
             val bill = runCatching { BillParser.parse(json) }.getOrNull()
             if (bill != null) {
                 if (debugLog) Log.d(TAG, "$site bill: $raw")
+                noteFees(site, bill)
                 return BillRead(bill, empty = false)
             }
         }

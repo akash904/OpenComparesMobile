@@ -181,4 +181,34 @@ class ShoppingAgentTest {
         // A recommendation of a site with no picks is dropped.
         assertNull(ShoppingAgent.parseRecommendation(JSONObject("""{"recommend":{"site":"Zepto","reason":"x"}}"""), chosen) { "zepto" })
     }
+
+    @Test
+    fun markdownTheChatCantShowBecomesPlainText() {
+        // The reply the agent gave on the phone, table and all.
+        val reply = """
+            **Zepto is ₹4 cheaper than Blinkit** for one 5 kg pack.
+
+            | Site | Item | Delivery | Handling | Total |
+            |---|---:|---:|---:|---:|
+            | Zepto | ₹249 | ₹0 | ₹13 | **₹262** |
+            | Blinkit | ₹244 | ₹12 | ₹10 | **₹266** |
+
+            ### Free delivery
+            Blinkit didn't show a free-delivery threshold.
+        """.trimIndent()
+        assertEquals(
+            """
+            Zepto is ₹4 cheaper than Blinkit for one 5 kg pack.
+
+            Site · Item · Delivery · Handling · Total
+            Zepto · ₹249 · ₹0 · ₹13 · ₹262
+            Blinkit · ₹244 · ₹12 · ₹10 · ₹266
+
+            Free delivery
+            Blinkit didn't show a free-delivery threshold.
+            """.trimIndent(),
+            ShoppingAgent.plainText(reply)
+        )
+        assertEquals("2 × 500 g, ₹27 each", ShoppingAgent.plainText("2 × 500 g, ₹27 each"))
+    }
 }

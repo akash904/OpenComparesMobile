@@ -196,7 +196,8 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
         priceReader,
         PageScripts(application),
         debugLog = application.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0,
-        debugDir = application.takeIf { it.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 }?.getExternalFilesDir(null)
+        debugDir = application.takeIf { it.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 }?.getExternalFilesDir(null),
+        feeFile = java.io.File(application.filesDir, "site_fees.json")
     )
 
     // Site setup: login and delivery location on each marketplace
