@@ -33,7 +33,10 @@ data class AssistantTurn(
     val action: AssistantAction,
     /** The site named for [AssistantAction.OpenCart], as the shopper or the chat called it. */
     val site: String? = null,
-    val suggestions: List<String> = emptyList()
+    val suggestions: List<String> = emptyList(),
+    /** Sites to turn on and off, by name, before the action. */
+    val sitesOn: List<String> = emptyList(),
+    val sitesOff: List<String> = emptyList()
 )
 
 object AssistantPrompts {
@@ -64,6 +67,10 @@ object AssistantPrompts {
           or null for the cheapest cart the app filled. Use it when they want to order, check out or see a cart.
         - "none": nothing more.
         Do it instead of telling the shopper to do it, and never send them to another app: you are the app.
+        Sites: you are told which sites are on, the ones the app searches, and which are off. When the shopper
+        asks to use, add, drop or only use some sites ("only Amazon and Flipkart", "add Blinkit", "skip Zepto"),
+        turn them on or off with "sites", using the names exactly as given. At least one site stays on. To compare
+        on the new sites straight away, also use "search"; with prices already shown, the app searches again.
         When they say "you decide", "your choice" or "pick one", choose yourself and say what you chose. Ask a
         question only when you really can't tell what they want, and then ask one short question.
 
@@ -102,6 +109,8 @@ object AssistantPrompts {
           [{"id":1,"name":"Amul Taaza toned milk","search":"amul taaza milk","want":"1 l","count":2},{"id":null,"name":"Bread","search":"bread","want":null,"count":1}]
         - action: "none", "search", "show_list", "fill_carts" or "open_cart".
         - site: only with "open_cart": the site's name, or null for the cheapest filled cart. Leave it out otherwise.
+        - sites: only when the shopper asks to change which sites are used, like {"on":["Blinkit"],"off":["Zepto"]}.
+          Leave it out otherwise.
         - suggestions: up to 3 short replies the shopper is likely to send next, in their own words (2 to 5 words
           each), that move the shopping forward, such as "Search prices", "Show cheaper ones", "Add it to the cart"
           or an answer to your question. None that repeat what is happening now. [] if nothing fits.
@@ -112,7 +121,13 @@ object AssistantPrompts {
      * The message with its context: earlier chat lines, the current list, and what the latest
      * search found, each already written out by [history] and [prices].
      */
-    fun input(message: String, current: List<WantedItem>, history: List<String>, prices: String?): String = buildString {
+    fun input(
+        message: String,
+        current: List<WantedItem>,
+        history: List<String>,
+        prices: String?,
+        sites: String? = null
+    ): String = buildString {
         if (history.isNotEmpty()) {
             append("Conversation so far:\n")
             history.forEach { append(it).append('\n') }
@@ -124,6 +139,7 @@ object AssistantPrompts {
             append("Current list:\n")
             current.forEach { append("- ").append(it.toJson().toString()).append('\n') }
         }
+        if (sites != null) append(sites).append('\n')
         if (prices != null) append('\n').append(prices)
         append("\nShopper says: ").append(message.trim())
     }
@@ -197,6 +213,13 @@ object AssistantPrompts {
     private fun listing(o: Offer): String =
         "\"${o.name}\" ${o.quantity?.toString() ?: o.quantityText ?: ""} ${formatRupees(o.price)}".replace("  ", " ")
 
+    private fun names(array: JSONArray?): List<String> =
+        (0 until (array?.length() ?: 0)).mapNotNull { i -> array!!.optString(i).trim().takeIf { it.isNotEmpty() } }
+
+    /** Which sites are on and off, by name, for the chat. */
+    fun sites(on: List<String>, off: List<String>): String =
+        "Sites on: " + on.joinToString().ifEmpty { "none" } + "\nSites off: " + off.joinToString().ifEmpty { "none" }
+
     fun parse(reply: String): AssistantTurn {
         val json = extractJson(reply) ?: throw ShoppingFormatException("No JSON object in the reply")
         val items = json.optJSONArray("items")?.let { parseItems(it) }
@@ -209,7 +232,9 @@ object AssistantPrompts {
             items = items,
             action = AssistantAction.from(json.optString("action")),
             site = if (json.isNull("site")) null else json.optString("site").trim().ifEmpty { null },
-            suggestions = suggestions
+            suggestions = suggestions,
+            sitesOn = names(json.optJSONObject("sites")?.optJSONArray("on")),
+            sitesOff = names(json.optJSONObject("sites")?.optJSONArray("off"))
         )
     }
 

@@ -104,6 +104,23 @@ class ShoppingTest {
     }
 
     @Test
+    fun aReplyCanTurnSitesOnAndOff() {
+        val turn = AssistantPrompts.parse(
+            """{"reply":"Using Amazon and Flipkart only.","items":null,"action":"search",
+               "sites":{"on":["Amazon.in"," Flipkart "],"off":["Blinkit","Zepto",""]}}"""
+        )
+        assertEquals(listOf("Amazon.in", "Flipkart"), turn.sitesOn)
+        assertEquals(listOf("Blinkit", "Zepto"), turn.sitesOff)
+        assertEquals(AssistantAction.Search, turn.action)
+        // Most replies leave the sites alone.
+        assertEquals(emptyList<String>(), AssistantPrompts.parse("""{"reply":"Hi.","items":null}""").sitesOn)
+        // The chat is told which sites are on and off.
+        val input = AssistantPrompts.input("only amazon", emptyList(), emptyList(), null,
+            AssistantPrompts.sites(listOf("Amazon.in"), listOf("Blinkit", "Zepto")))
+        assertTrue(input.contains("Sites on: Amazon.in\nSites off: Blinkit, Zepto"))
+    }
+
+    @Test
     fun openingACartCanNameTheSite() {
         val named = AssistantPrompts.parse("""{"reply":"Opening Zepto.","items":null,"action":"open_cart","site":"Zepto"}""")
         assertEquals(AssistantAction.OpenCart, named.action)

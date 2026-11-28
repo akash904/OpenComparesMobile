@@ -383,9 +383,17 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun paneDriver(store: PaneWebViewStore): PaneDriver = object : PaneDriver {
-        override val siteKeys = visibleProviders
-            .filter { pane(it).error?.kind != PaneError.Kind.Crashed }
-            .map { it.key }
+        // Read each time: the chat can turn sites on and off during a run.
+        override val siteKeys: List<String>
+            get() = visibleProviders
+                .filter { pane(it).error?.kind != PaneError.Kind.Crashed }
+                .map { it.key }
+
+        override val allSites: List<String> get() = providers.map { it.key }
+
+        override fun useSites(keys: Set<String>) {
+            settings?.let { saveSettings(it.copy(selectedProviders = keys)) }
+        }
 
         override fun warning(key: String) = siteWarning(key)
 

@@ -106,6 +106,10 @@ class AutoRun(val emptyFirst: Boolean)
 interface PaneDriver {
     /** Sites to search, in pane order. */
     val siteKeys: List<String>
+    /** Every site the app knows, on or off. */
+    val allSites: List<String>
+    /** Turns these sites on and every other one off, as the Sites settings do. */
+    fun useSites(keys: Set<String>)
     fun siteName(key: String): String
     fun searchUrl(key: String, query: String): String?
     fun navigate(key: String, url: String)
@@ -224,7 +228,8 @@ class ShoppingSession(
         job = scope.launch {
             try {
                 val (changed, turn) = converse(text, driver)
-                act(driver, turn, changed, auto)
+                val sitesChanged = useSites(driver, turn)
+                act(driver, turn, changed, sitesChanged, auto)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -244,7 +249,9 @@ class ShoppingSession(
                 pageCache[cacheKey(site, item.search)]?.page?.offers.orEmpty()
             }
         }
-        val reply = chatGpt.ask(AssistantPrompts.INSTRUCTIONS, AssistantPrompts.input(text, list, history, prices))
+        val on = driver.siteKeys
+        val sites = AssistantPrompts.sites(on.map(driver::siteName), (driver.allSites - on.toSet()).map(driver::siteName))
+        val reply = chatGpt.ask(AssistantPrompts.INSTRUCTIONS, AssistantPrompts.input(text, list, history, prices, sites))
         if (debugLog) Log.d(TAG, "assistant reply: $reply")
         val turn = AssistantPrompts.parse(reply)
         turn.reply?.let { r -> add { ChatEntry.FromAssistant(it, r, suggestions = turn.suggestions) } }
@@ -259,7 +266,7 @@ class ShoppingSession(
     }
 
     /** Does what ChatGPT asked for after a message. */
-    private suspend fun act(driver: PaneDriver, turn: AssistantTurn, changed: Boolean, auto: AutoRun?) {
+    private suspend fun act(driver: PaneDriver, turn: AssistantTurn, changed: Boolean, sitesChanged: Boolean, auto: AutoRun?) {
         val action = turn.action
         if (action == AssistantAction.OpenCart) {
             openCart(driver, turn.site)
@@ -267,14 +274,14 @@ class ShoppingSession(
         }
         if (list.isEmpty()) return
         // A question or a reply that leaves the list as it was needs no new carts.
-        if (auto != null && (changed || action == AssistantAction.Search || action == AssistantAction.FillCarts)) {
+        if (auto != null && (changed || sitesChanged || action == AssistantAction.Search || action == AssistantAction.FillCarts)) {
             runAuto(driver, auto)
             return
         }
         when (action) {
-            // Prices were shown for the old list: show them for the new one. Saved results are
-            // reused, so only added or changed items are searched.
-            AssistantAction.None -> if (changed && lastResult != null) searchAll(driver)
+            // Prices were shown for the old list or sites: show them for the new ones. Saved
+            // results are reused, so only added or changed items, and new sites, are searched.
+            AssistantAction.None -> if ((changed || sitesChanged) && lastResult != null) searchAll(driver)
             // A changed list was just shown.
             AssistantAction.ShowList -> if (!changed) add { ChatEntry.ListCard(it, list, full = true) }
             AssistantAction.Search -> searchAll(driver)
@@ -287,12 +294,37 @@ class ShoppingSession(
         }
     }
 
+    /**
+     * Turns sites on and off as the chat asked, keeping at least one on. Returns whether the
+     * sites to search changed; a site just turned on has its pane by then.
+     */
+    private suspend fun useSites(driver: PaneDriver, turn: AssistantTurn): Boolean {
+        if (turn.sitesOn.isEmpty() && turn.sitesOff.isEmpty()) return false
+        val before = driver.siteKeys.toSet()
+        val on = turn.sitesOn.mapNotNull { siteKey(driver, driver.allSites, it) }
+        val off = turn.sitesOff.mapNotNull { siteKey(driver, driver.allSites, it) }
+        val after = before - off.toSet() + on
+        if (after.isEmpty()) {
+            add { ChatEntry.FromAssistant(it, "At least one site has to stay on, so I left them as they were.", isError = true) }
+            return false
+        }
+        if (after == before) return false
+        driver.useSites(after)
+        // A site turned on gets its pane a moment later, and can't be searched before.
+        withTimeoutOrNull(PANE_WAIT_MS) {
+            while ((after - before).any { driver.view(it) == null }) delay(PANE_POLL_MS)
+        }
+        return true
+    }
+
+    /** The site among [keys] called [name]: by its whole name, or else the one name that holds it. */
+    private fun siteKey(driver: PaneDriver, keys: List<String>, name: String): String? =
+        keys.firstOrNull { driver.siteName(it).equals(name, ignoreCase = true) }
+            ?: keys.singleOrNull { driver.siteName(it).contains(name, ignoreCase = true) || name.contains(driver.siteName(it), ignoreCase = true) }
+
     /** Asks the chat to show the cart of the site called [siteName], or else the cheapest filled cart. */
     private fun openCart(driver: PaneDriver, siteName: String?) {
-        val named = siteName?.let { name ->
-            driver.siteKeys.firstOrNull { driver.siteName(it).equals(name, ignoreCase = true) }
-                ?: driver.siteKeys.firstOrNull { driver.siteName(it).contains(name, ignoreCase = true) || name.contains(driver.siteName(it), ignoreCase = true) }
-        }
+        val named = siteName?.let { siteKey(driver, driver.siteKeys, it) }
         val key = named ?: lastComparison?.best?.providerKey
         if (key != null) {
             openCartRequest = key
@@ -1156,6 +1188,9 @@ class ShoppingSession(
         const val GREETING = "What do you want to buy? Tell me your list, like \"2 litres milk, a dozen eggs, 1 kg atta and Maggi\"."
         private const val TAG = "OCShop"
         private const val PAGE_LOAD_TIMEOUT_MS = 15_000L
+        /** Time for a site turned on from the chat to get its pane. */
+        private const val PANE_WAIT_MS = 5_000L
+        private const val PANE_POLL_MS = 200L
         private const val READ_INTERVAL_MS = 1_500L
         private const val MAX_READS = 8
         /** Fewer linked results than this on a page, and the pane is swiped for more. */
