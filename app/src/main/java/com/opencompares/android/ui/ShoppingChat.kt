@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -26,6 +27,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Visibility
@@ -401,7 +403,9 @@ fun ShoppingChat(
                     items = session.list,
                     isUpdate = session.hasResults,
                     canSearch = work == ShoppingWork.Idle,
-                    onFindPrices = onFindPrices.takeIf { current == null }
+                    onFindPrices = onFindPrices.takeIf { current == null },
+                    onRemove = session::removeFromList,
+                    canEdit = work == ShoppingWork.Idle
                 )
             }
             // Auto mode is set in the menu or the fill dialog; it shows here only while it is on,
@@ -596,7 +600,10 @@ private fun ListBar(
     items: List<WantedItem>,
     isUpdate: Boolean,
     canSearch: Boolean,
-    onFindPrices: (() -> Unit)?
+    onFindPrices: (() -> Unit)?,
+    /** Takes an item off the list, and off the prices card; null hides the buttons. */
+    onRemove: ((WantedItem) -> Unit)? = null,
+    canEdit: Boolean = true
 ) {
     var open by rememberSaveable { mutableStateOf(false) }
     Column(
@@ -640,15 +647,21 @@ private fun ListBar(
             }
         }
         if (open) {
-            Column(Modifier.padding(start = 34.dp, end = 16.dp, bottom = 8.dp)) {
+            Column(Modifier.padding(start = 34.dp, end = 4.dp, bottom = 8.dp)) {
                 items.forEach { item ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(item.name, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                         if (item.amountText.isNotEmpty()) {
                             Text(item.amountText, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        if (onRemove != null) {
+                            IconButton(onClick = { onRemove(item) }, enabled = canEdit, modifier = Modifier.size(40.dp)) {
+                                Icon(Icons.Filled.Close, contentDescription = "Take ${item.name} off the list", modifier = Modifier.size(18.dp))
+                            }
+                        }
                     }
                 }
+                if (onRemove != null) Hint("Have some of these already? Tap × to take them off. To change an amount, say it in the chat.")
                 if (onFindPrices != null) {
                     Hint(
                         if (isUpdate) "Update prices searches again only for new or changed items."

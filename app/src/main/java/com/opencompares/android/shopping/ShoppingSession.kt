@@ -1167,6 +1167,32 @@ class ShoppingSession(
         )
     }
 
+    /**
+     * The shopper took [item] off the list in the list bar, as when they already have it: at once,
+     * with no message and no new run. The latest prices card drops it too, so its totals and the
+     * carts it fills leave it out. The agent hears of it with the next message.
+     */
+    fun removeFromList(item: WantedItem) {
+        if (work != ShoppingWork.Idle) return
+        val items = list.filterNot { it.id == item.id && it.name == item.name }
+        if (items.size == list.size) return
+        add { ChatEntry.ListCard(it, items, ListDiff.between(list, items)) }
+        list = items
+        val at = entries.indexOfLast { it is ChatEntry.ResultCard && !it.draft }
+        (entries.getOrNull(at) as? ChatEntry.ResultCard)?.let { entry ->
+            val updated = entry.result.without(item)
+            entries[at] = entry.copy(result = updated)
+            if (lastResult === entry.result) lastResult = updated
+        }
+        agentInput.put(
+            JSONObject().put("role", "user").put(
+                "content",
+                "(The shopper took ${item.name} off the list by hand, so the prices card leaves it out. " +
+                    "Don't put it back or search for it unless they ask.)"
+            )
+        )
+    }
+
     /** What the agent is doing, for the chat's progress line and the run's notification. */
     private fun stepText(driver: PaneDriver, step: AgentStep): String = when (step.tool) {
         "search_site" -> "Searching ${step.args.optString("site")} for “${step.args.optString("query")}”…"

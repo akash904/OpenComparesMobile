@@ -268,6 +268,13 @@ class BasketResult(
         return BasketResult(items.mapIndexed { i, p -> if (i == index) updated else p }, (sites.map { it.providerKey } + option.providerKey).distinct(), recommended)
     }
 
+    /** These prices without [item], which the shopper took off the list: its picks no longer count or go in carts. */
+    fun without(item: WantedItem): BasketResult = BasketResult(
+        items.filterNot { it.item.id == item.id && it.item.name == item.name },
+        sites.map { it.providerKey },
+        recommended
+    )
+
     /** These prices with only [keys]' picks, for asking to fill just those sites' carts. */
     fun onlySites(keys: Set<String>): BasketResult = BasketResult(
         items.map { plan -> plan.copy(options = plan.options.filter { it.providerKey in keys }) },
