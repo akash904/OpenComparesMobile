@@ -134,11 +134,23 @@ fun parseRupees(text: String?): Double? {
     return m.groupValues[1].replace(",", "").toDoubleOrNull()
 }
 
-/** "₹55" for whole amounts (after rounding to paise, so 55.0000001 is "₹55"), else "₹7.10". */
+/**
+ * "₹55" for whole amounts (after rounding to paise, so 55.0000001 is "₹55"), else "₹7.10".
+ * Thousands are grouped the Indian way, as the sites show them: "₹1,707", "₹1,24,999".
+ */
 fun formatRupees(amount: Double): String {
     val paise = Math.round(amount * 100)
-    return if (paise % 100 == 0L) "₹" + paise / 100
-    else "₹" + String.format(Locale.ROOT, "%.2f", paise / 100.0)
+    val rupees = groupIndian(Math.abs(paise) / 100)
+    val sign = if (paise < 0) "-" else ""
+    return if (paise % 100 == 0L) "$sign₹$rupees"
+    else "$sign₹$rupees." + String.format(Locale.ROOT, "%02d", Math.abs(paise) % 100)
+}
+
+private fun groupIndian(n: Long): String {
+    val digits = n.toString()
+    if (digits.length <= 3) return digits
+    val head = digits.dropLast(3)
+    return head.reversed().chunked(2).joinToString(",").reversed() + "," + digits.takeLast(3)
 }
 
 /** Turns the extractor script's JSON into [PageOffers]. Malformed products are skipped. */

@@ -18,7 +18,7 @@
   var ETA_RE = /\b\d{1,3}\s?(?:mins?|minutes|hrs?|hours)\b/i;
   var OOS_RE = /out of stock|sold out|notify me|currently unavailable|not available/i;
   var ADD_RE = /^(?:add|add to cart|add to bag|\+ ?add|add\s*\+)$/i;
-  var NOISE_LINE_RE = /^(?:add|add to cart|add to bag|sponsored|ad|bestseller|new|off|options?|\d+ options?|view similar|save for later|buy now|notify(?: me)?|sold out|\+|−|-)$/i;
+  var NOISE_LINE_RE = /^(?:add|add to cart|add to bag|sponsored|ad|bestseller|new|off|options?|\d+ options?|view similar|save for later|buy now|notify(?: me)?|sold out|one-time purchase|subscribe & save|amazon now|prime|\+|−|-)$/i;
   // Cart and checkout bars carry a price but are not products.
   var NOT_A_PRODUCT_RE = /^(?:view cart|go to cart|cart|proceed|checkout|place order|pay|total|subtotal|bill details|item total|unlock free delivery|get free delivery|free delivery)\b/i;
   var QTY_ALL_RE = new RegExp(QTY_RE.source, "gi");
@@ -38,8 +38,12 @@
       if (tag === "DEL" || tag === "S" || tag === "STRIKE") return true;
       var style = window.getComputedStyle ? getComputedStyle(e) : null;
       if (style && /line-through/.test(style.textDecorationLine || style.textDecoration || "")) return true;
+      // Amazon draws its line with a pseudo-element, and marks the price instead.
+      if (e.getAttribute && e.getAttribute("data-a-strike") === "true") return true;
     }
-    return false;
+    // A price labelled as the list price ("M.R.P: ₹3,999") is not what the shopper pays.
+    var label = el.parentElement && el.parentElement.parentElement ? text(el.parentElement.parentElement) : "";
+    return /^(?:m\.?r\.?p\.?|list price)\b/i.test(label) && label.length < 40;
   }
 
   function visible(el) {
@@ -47,7 +51,12 @@
     // Zepto wraps names in display:contents spans, which have no box of their own.
     while (el.parentElement && window.getComputedStyle && getComputedStyle(el).display === "contents") el = el.parentElement;
     var r = el.getBoundingClientRect();
-    return r.width > 0 && r.height > 0;
+    if (!(r.width > 0 && r.height > 0)) return false;
+    // Amazon repeats each price for screen readers in a see-through copy (.a-offscreen).
+    for (var e = el, i = 0; e && i < 3; e = e.parentElement, i++) {
+      if (window.getComputedStyle && getComputedStyle(e).opacity === "0") return false;
+    }
+    return true;
   }
 
   // "₹21 OFF" is a saving, not a price. Zepto splits it into "₹21" and "OFF".
@@ -56,7 +65,14 @@
     var nextText = next ? (next.textContent || "").trim() : "";
     if (/^off\b/i.test(nextText)) return true;
     var parentText = el.parentElement ? (el.parentElement.textContent || "").replace(/\s+/g, " ").trim() : "";
-    return /^(?:save\s)?(?:₹|rs\.?)\s?\d[\d,]*(?:\.\d+)?\s?off$/i.test(parentText);
+    if (/^(?:save\s)?(?:₹|rs\.?)\s?\d[\d,]*(?:\.\d+)?\s?off$/i.test(parentText)) return true;
+    // A lower price with a condition ("₹1,044 with Bank offer", "₹996 Unbeatable deal", Flipkart) is
+    // not the listed price.
+    for (var e = el.parentElement, i = 0; e && i < 2; e = e.parentElement, i++) {
+      var t = (e.textContent || "").replace(/\s+/g, " ").trim();
+      if (t.length < 70 && /\bbank offer\b|\bwith (?:coupon|offer)\b|\bunbeatable deal\b/i.test(t)) return true;
+    }
+    return false;
   }
 
   var BARE_NUMBER_RE = /^\d[\d,]*(?:\.\d{1,2})?$/;
@@ -107,6 +123,25 @@
     return n;
   }
 
+  // Search results that mark their own cards. Amazon's can hold two prices (Amazon Now and
+  // a normal delivery), which would otherwise split one product in two; the first is used.
+  // Prices outside them are adverts and carousels.
+  var MARKED_CARD = '[data-component-type="s-search-result"]';
+  var marked = document.querySelector(MARKED_CARD) !== null;
+
+  function normalPrice(card) {
+    var label = null;
+    var walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode() && !label) {
+      if (/^one-time purchase$/i.test(walker.currentNode.textContent.trim())) label = walker.currentNode;
+    }
+    for (var k = 0; label && k < priceEls.length; k++) {
+      var el = priceEls[k].el;
+      if (!priceEls[k].struck && card.contains(el) && label.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) return priceEls[k];
+    }
+    return null;
+  }
+
   // 2. Grow each selling price into the largest ancestor that still holds just one product.
   var cards = [];
   var seen = [];
@@ -114,9 +149,17 @@
     var pe = priceEls[p];
     if (pe.struck) continue;
     var card = null;
-    for (var a = pe.el.parentElement, depth = 0; a && a !== document.body && depth < 10; a = a.parentElement, depth++) {
-      if (sellingPricesIn(a) > 1) break;
-      card = a;
+    if (marked) {
+      card = pe.el.closest(MARKED_CARD);
+      if (!card) continue;
+      // A card offering Amazon Now as well: the normal delivery price, after "One-time purchase".
+      var oneTime = seen.indexOf(card) < 0 && /\bone-time purchase\b/i.test(text(card)) ? normalPrice(card) : null;
+      if (oneTime) pe = oneTime;
+    } else {
+      for (var a = pe.el.parentElement, depth = 0; a && a !== document.body && depth < 10; a = a.parentElement, depth++) {
+        if (sellingPricesIn(a) > 1) break;
+        card = a;
+      }
     }
     if (!card || seen.indexOf(card) >= 0) continue;
     // A card needs some descriptive text besides prices.
@@ -128,13 +171,23 @@
 
   // 3. Read the fields of each card.
   function nameLike(line) {
-    if (line.length < 3 || line.length > 160) return false;
+    if (line.length < 3 || line.length > 400) return false; // Amazon titles run long
     var hasPrice = PRICE_IN_TEXT_RE.test(line);
     PRICE_IN_TEXT_RE.lastIndex = 0;
     if (hasPrice) return false;
     if (NOISE_LINE_RE.test(line) || DISCOUNT_RE.test(line) || ETA_RE.test(line) && line.length < 14) return false;
     if (QTY_RE.test(line) && line.replace(QTY_ALL_RE, "").replace(/[^a-z]/gi, "").length < 3) return false;
     return !/^[\d.,\s()★☆%]+$/.test(line); // ratings, counts
+  }
+
+  function linkOf(card) {
+    if (card.tagName === "A") return card.href;
+    var anchor = card.querySelector("a[href]") || (card.closest && card.closest("a[href]"));
+    return anchor ? anchor.href : "";
+  }
+
+  function slugOf(s) {
+    return s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
   }
 
   // A short label such as a brand: a few words at most.
@@ -170,6 +223,17 @@
         var c = candidates[k];
         if (c.score[0] === bestScore[0] && c.score[1] < bestScore[1] && !labelLike(c.line) && c.line.length > under.length) {
           under = c.line;
+        }
+      }
+      // Flipkart puts the brand in bigger type over the name ("boAt" over "Airdopes 141 Gen 2,
+      // ..."). The product's link, "boat-airdopes-141-gen-2-...", shows the two belong together.
+      if (!under) {
+        var slug = linkOf(card).toLowerCase();
+        for (var s = 0; s < candidates.length && slug; s++) {
+          var cl = candidates[s].line;
+          if (labelLike(cl)) continue;
+          var start = slugOf(best + " " + cl.split(/\s+/).slice(0, 2).join(" "));
+          if (start.length > 6 && slug.indexOf(start) >= 0) { under = cl; break; }
         }
       }
       if (under) return under.toLowerCase().indexOf(best.toLowerCase()) >= 0 ? under : best + " " + under;
@@ -227,11 +291,7 @@
     // Icon-only add buttons (e.g. a "+") usually carry an accessible label.
     if (!canAdd && cd.querySelector('[aria-label*="add" i], [data-testid*="add" i]')) canAdd = true;
 
-    var link = cd.tagName === "A" ? cd.href : null;
-    if (!link) {
-      var anchor = cd.querySelector("a[href]") || (cd.closest && cd.closest("a[href]"));
-      if (anchor) link = anchor.href;
-    }
+    var link = linkOf(cd) || null;
 
     // The product photo: the card's biggest picture with a real address (lazy ones keep it in data-src).
     var image = null, imageArea = 0;
@@ -251,7 +311,7 @@
     var rect = cd.getBoundingClientRect ? cd.getBoundingClientRect() : { top: 0 };
 
     products.push({
-      name: name.slice(0, 160),
+      name: name.slice(0, 400),
       priceText: cards[q].price.text,
       mrpText: mrp,
       discountText: disc ? disc[0] : null,

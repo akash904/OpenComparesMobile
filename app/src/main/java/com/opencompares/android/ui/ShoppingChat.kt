@@ -240,7 +240,8 @@ fun ShoppingChat(
                             busy = work != ShoppingWork.Idle,
                             onOpenCart = onOpenCart,
                             onEmptyAdded = onEmptyAdded,
-                            onEmptyCarts = onEmptyCarts
+                            onEmptyCarts = onEmptyCarts,
+                            takenOut = { it in session.takenOut }
                         )
                     }
                 }

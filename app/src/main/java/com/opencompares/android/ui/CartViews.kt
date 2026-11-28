@@ -189,7 +189,8 @@ fun CartCard(
     busy: Boolean,
     onOpenCart: (String) -> Unit,
     onEmptyAdded: (SiteCart) -> Unit,
-    onEmptyCarts: (List<String>) -> Unit
+    onEmptyCarts: (List<String>) -> Unit,
+    takenOut: (SiteCart) -> Boolean = { false }
 ) {
     Column(
         Modifier
@@ -243,7 +244,10 @@ fun CartCard(
             Spacer(Modifier.height(10.dp))
             HorizontalDivider()
             Spacer(Modifier.height(6.dp))
-            SiteBill(cart, siteName(cart.providerKey), isBest = cart == best, busy = busy, onOpenCart = onOpenCart, onEmptyAdded = onEmptyAdded)
+            SiteBill(
+                cart, siteName(cart.providerKey), isBest = cart == best, busy = busy, takenOut = takenOut(cart),
+                onOpenCart = onOpenCart, onEmptyAdded = onEmptyAdded
+            )
         }
         Spacer(Modifier.height(6.dp))
         HorizontalDivider()
@@ -260,6 +264,7 @@ private fun SiteBill(
     name: String,
     isBest: Boolean,
     busy: Boolean,
+    takenOut: Boolean,
     onOpenCart: (String) -> Unit,
     onEmptyAdded: (SiteCart) -> Unit
 ) {
@@ -317,7 +322,7 @@ private fun SiteBill(
     }
     Row {
         TextButton(onClick = { onOpenCart(cart.providerKey) }) { Text("Open cart to order") }
-        if (cart.items.any { it.addedByApp > 0 }) {
+        if (!takenOut && cart.items.any { it.addedByApp > 0 }) {
             TextButton(onClick = { onEmptyAdded(cart) }, enabled = !busy) { Text("Remove what was added") }
         }
     }

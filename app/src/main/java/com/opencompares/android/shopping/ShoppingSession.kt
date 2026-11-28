@@ -1,6 +1,9 @@
 package com.opencompares.android.shopping
 
+import android.os.SystemClock
 import android.util.Log
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.webkit.WebView
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -133,6 +136,9 @@ class ShoppingSession(
     private val debugLog: Boolean
 ) {
     val entries = mutableStateListOf<ChatEntry>()
+
+    /** Carts whose added items were taken out again, so they aren't taken out twice. */
+    val takenOut = mutableStateListOf<SiteCart>()
 
     private var currentWork by mutableStateOf<ShoppingWork>(ShoppingWork.Idle)
 
@@ -418,6 +424,7 @@ class ShoppingSession(
         job?.cancel()
         job = null
         entries.clear()
+        takenOut.clear()
         list = emptyList()
         hasResults = false
         lastResult = null
@@ -594,20 +601,30 @@ class ShoppingSession(
      */
     private suspend fun takeOut(driver: PaneDriver, site: String, list: List<Pair<Offer, Int>>, show: (String) -> Unit): Int? {
         show("opening the cart")
-        if (!openCart(driver, site)) return null
+        if (!openCart(driver, site, list.map { it.first })) return null
         var removed = 0
         for ((offer, units) in list) {
             show("removing ${offer.name.take(30)}")
-            // Cart pages draw their items a moment after loading: wait for this one.
+            // Cart pages draw their items a moment after loading: wait for this one. A press
+            // while the page is still loading can be lost (Amazon's).
             for (attempt in 0 until MAX_READS) {
-                if (cardAction(driver, site, offer, "find", matchPrice = false)?.found == true) break
                 delay(READ_INTERVAL_MS)
+                if (cardAction(driver, site, offer, "find", matchPrice = false)?.found == true) break
             }
             var out = 0
             repeat(units) {
-                val state = cardAction(driver, site, offer, "minus", matchPrice = false)
-                if (state?.found == true && state.count > 0) out++
+                val state = pressCard(driver, site, offer, "minus", force = false, matchPrice = false)
                 delay(STEP_DELAY_MS)
+                if (state?.found != true || state.count == 0) return@repeat
+                // Count only what the page shows gone: one fewer, or the line taken away. Some
+                // carts (Flipkart's) take a few seconds to show it.
+                var checks = 0
+                while (true) {
+                    val after = cardAction(driver, site, offer, "find", matchPrice = false)
+                    if (after?.found != true || after.count < state.count) { out++; break }
+                    if (checks++ >= LATE_COUNT_CHECKS) break
+                    delay(STEP_DELAY_MS)
+                }
             }
             owned = CartSync.afterRemoval(owned, site, offer.name, out)
             removed += out
@@ -700,7 +717,7 @@ class ShoppingSession(
         val anyAdded = added.any { it.inCart > 0 }
         val read = if (anyAdded || (itemsBefore ?: 0) > 0) {
             show("reading the bill")
-            readBill(driver, site)
+            readBill(driver, site, added.filter { it.inCart > 0 }.map { it.offer })
         } else null
         val bill = read?.bill
         val emptied = read?.empty == true
@@ -735,6 +752,7 @@ class ShoppingSession(
                     add { ChatEntry.FromAssistant(it, "Couldn't open $name's cart. Remove the items in its pane.", isError = true) }
                     return@launch
                 }
+                if (removed > 0) takenOut += cart
                 add { ChatEntry.FromAssistant(it, "Took $removed item${if (removed == 1) "" else "s"} the app added out of $name's cart.") }
             } catch (e: CancellationException) {
                 throw e
@@ -758,6 +776,7 @@ class ShoppingSession(
                 cardAction(driver, site, option.offer, "find")
             }
         if (first == null || !first.found) {
+            if (option.offer.link != null) return addOnProductPage(driver, site, item, option)
             if (debugLog) Log.d(TAG, "$site cart: ${option.offer.name} not found on the page")
             return AddedItem(item, option.offer, option.packs, 0, 0, "Couldn't find it on the page any more.")
         }
@@ -774,6 +793,7 @@ class ShoppingSession(
         val before = state.count
         if (state.count == 0) {
             if (!state.canAdd) {
+                if (!state.outOfStock && option.offer.link != null) return addOnProductPage(driver, site, item, option)
                 val why = if (state.outOfStock) "Out of stock now." else "No ADD button on its card."
                 return AddedItem(item, option.offer, option.packs, 0, 0, why)
             }
@@ -814,15 +834,73 @@ class ShoppingSession(
     }
 
     /**
+     * Adds one from the product's own page, for sites whose search cards have no ADD (Flipkart)
+     * or only an Amazon Now one (Amazon.in, where the page offers normal delivery too).
+     * The page has no count to raise, so a wanted count above one is left to the cart page.
+     */
+    private suspend fun addOnProductPage(driver: PaneDriver, site: String, item: WantedItem, option: ItemOption): AddedItem {
+        val offer = option.offer
+        val link = offer.link ?: return AddedItem(item, offer, option.packs, 0, 0, "No ADD button on its card.")
+        val loadsBefore = driver.loads(site)
+        driver.navigate(site, link)
+        withTimeoutOrNull(PAGE_LOAD_TIMEOUT_MS) { snapshotFlow { driver.loads(site) }.first { it > loadsBefore } }
+        var state: CardState? = null
+        for (read in 0 until MAX_READS) {
+            delay(READ_INTERVAL_MS)
+            state = cardAction(driver, site, offer, "page", force = read == MAX_READS - 1)
+            if (state != null && state.found && state.live) break
+        }
+        val before = state?.count ?: 0
+        if (state == null || !state.found) {
+            val why = if (state?.outOfStock == true) "Out of stock now." else "No Add to cart button on its page."
+            if (debugLog) Log.d(TAG, "$site cart: ${offer.name}: $why")
+            return AddedItem(item, offer, option.packs, 0, 0, why)
+        }
+        // Some pages never say "Go to cart": the count on the site's cart icon going up shows the
+        // add, or Flipkart's cart icon button getting its tick.
+        val badgeBefore = state.badge
+        val markBefore = state.mark
+        fun added(s: CardState) = s.count > 0 || badgeBefore != null && s.badge != null && s.badge > badgeBefore ||
+            markBefore != null && s.mark != null && s.mark != markBefore
+        var now: CardState = state
+        if (now.canAdd) {
+            // The reads above waited for the page to be ready, or long enough: press now.
+            val pressed = cardAction(driver, site, offer, "pageAdd", force = true)
+            val view = driver.view(site)
+            if (pressed?.tap != null && view != null) tap(view, pressed.tap)
+            var checks = 0
+            do {
+                delay(STEP_DELAY_MS)
+                now = cardAction(driver, site, offer, "page") ?: now
+            } while (!added(now) && checks++ < LATE_COUNT_CHECKS)
+        }
+        val inCart = if (added(now)) maxOf(now.count, 1) else 0
+        if (debugLog) Log.d(TAG, "$site cart: ${offer.name} from its page, in cart: $inCart")
+        val problem = when {
+            inCart == 0 -> "The site didn't add it. It may want you to log in."
+            inCart < option.packs -> "Added one; set the quantity to ${option.packs} in ${driver.siteName(site)}'s cart."
+            else -> null
+        }
+        return AddedItem(item, offer, option.packs, before, inCart, problem)
+    }
+
+    /**
      * Presses ADD or + on a card. While the card isn't live yet the script presses nothing, so
      * it is safe to try again; after a while it presses anyway.
      */
-    private suspend fun pressCard(driver: PaneDriver, site: String, offer: Offer, mode: String, force: Boolean): CardState? {
-        var result = cardAction(driver, site, offer, mode, force = force)
+    private suspend fun pressCard(
+        driver: PaneDriver,
+        site: String,
+        offer: Offer,
+        mode: String,
+        force: Boolean,
+        matchPrice: Boolean = true
+    ): CardState? {
+        var result = cardAction(driver, site, offer, mode, matchPrice = matchPrice, force = force)
         var tries = 0
         while (result != null && result.found && !result.live && tries++ < MAX_READS) {
             delay(READ_INTERVAL_MS)
-            result = cardAction(driver, site, offer, mode, force = tries == MAX_READS)
+            result = cardAction(driver, site, offer, mode, matchPrice = matchPrice, force = tries == MAX_READS)
         }
         return result
     }
@@ -874,21 +952,31 @@ class ShoppingSession(
         return runCatching { CardState.parse(JSONObject(raw)) }.getOrNull()
     }
 
-    /** Opens the site's cart page and waits for it to load. */
-    private suspend fun openCart(driver: PaneDriver, site: String): Boolean {
-        val url = driver.cartUrl(site) ?: return false
+    /**
+     * Opens the site's cart page and waits for it to load. On Flipkart, products from Flipkart
+     * Minutes (links with "marketplace=HYPERLOCAL") show up in search too, and go to the Minutes
+     * tab of the cart: when all of [products] come from one other marketplace, open its tab.
+     */
+    private suspend fun openCart(driver: PaneDriver, site: String, products: List<Offer> = emptyList()): Boolean {
+        val url = driver.cartUrl(site)?.let { cartTab(it, products) } ?: return false
         val loadsBefore = driver.loads(site)
         driver.navigate(site, url)
         withTimeoutOrNull(PAGE_LOAD_TIMEOUT_MS) { snapshotFlow { driver.loads(site) }.first { it > loadsBefore } }
         return true
     }
 
+    private fun cartTab(url: String, products: List<Offer>): String {
+        val own = MARKETPLACE_RE.find(url)?.groupValues?.get(1) ?: return url
+        val theirs = products.mapNotNull { o -> o.link?.let { MARKETPLACE_RE.find(it)?.groupValues?.get(1) } }.distinct()
+        return if (theirs.size == 1 && products.all { it.link != null }) url.replace("marketplace=$own", "marketplace=${theirs[0]}") else url
+    }
+
     /** A cart page's bill, or that the page said the cart is empty. */
     private class BillRead(val bill: Bill?, val empty: Boolean)
 
     /** Opens the cart and reads its bill, giving the page a few seconds to fill it in. */
-    private suspend fun readBill(driver: PaneDriver, site: String): BillRead? {
-        if (!openCart(driver, site)) return null
+    private suspend fun readBill(driver: PaneDriver, site: String, products: List<Offer>): BillRead? {
+        if (!openCart(driver, site, products)) return null
         var emptyReads = 0
         repeat(MAX_READS) {
             delay(READ_INTERVAL_MS)
@@ -976,12 +1064,65 @@ class ShoppingSession(
             val previous = last
             if (page != null && previous != null && settled(previous, page)) {
                 if (debugLog) Log.d(TAG, "$key '$query': ${page.offers.size} offers, login=${page.needsLogin}")
-                return page
+                return if (page.offers.count { it.link != null } in 1 until FEW_OFFERS) more(driver, key, page) else page
             }
             last = page
         }
         if (debugLog) Log.d(TAG, "$key '$query': unsettled, ${last?.offers?.size} offers")
         return last
+    }
+
+    /**
+     * Some sites (Flipkart) draw only the first two or three results and draw more only as a
+     * finger scrolls the list; scrolling from a script doesn't do it. Swipe the pane a few times.
+     * Only a page with a few results that link to product pages is swiped: Flipkart's adverts
+     * have no links, and on sites whose cards have no links at all (Blinkit) it would only cost time.
+     */
+    private suspend fun more(driver: PaneDriver, key: String, page: PageOffers): PageOffers {
+        if (page.needsLogin || page.needsLocation) return page
+        val view = driver.view(key) ?: return page
+        if (view.height == 0) return page
+        repeat(MORE_SWIPES) {
+            swipeUp(view)
+            delay(SWIPE_SETTLE_MS)
+        }
+        val after = (reader.read(key, driver.view(key)) as? PaneReadResult.Read)?.page ?: return page
+        if (debugLog) Log.d(TAG, "$key after swiping: ${after.offers.size} offers")
+        return if (after.offers.size > page.offers.size) after else page
+    }
+
+    /**
+     * A finger dragged up the top half of the pane. Flipkart's list can fill only the top half
+     * of the pane, under its search bar, and a swipe that starts below it scrolls nothing.
+     */
+    private suspend fun swipeUp(view: WebView) =
+        touch(view, view.width / 2f, view.height * 0.45f, view.height * 0.12f, SWIPE_MOVES)
+
+    /** A finger's tap on a point of the page. */
+    private suspend fun tap(view: WebView, at: PageTap) {
+        if (at.pageWidth <= 0f || at.pageHeight <= 0f) return
+        val y = at.y * view.height / at.pageHeight
+        touch(view, at.x * view.width / at.pageWidth, y, y, 0)
+    }
+
+    /** A finger put down at [from], moved to [to] in [moves] steps, and lifted. */
+    private suspend fun touch(view: WebView, x: Float, from: Float, to: Float, moves: Int) {
+        val down = SystemClock.uptimeMillis()
+        val finger = arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER })
+        fun send(action: Int, y: Float) {
+            val at = arrayOf(MotionEvent.PointerCoords().apply { this.x = x; this.y = y; pressure = 1f; size = 1f })
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 1, finger, at, 0, 0, 1f, 1f, 0, 0,
+                InputDevice.SOURCE_TOUCHSCREEN, 0)
+            view.dispatchTouchEvent(event)
+            event.recycle()
+        }
+        send(MotionEvent.ACTION_DOWN, from)
+        for (i in 1..moves) {
+            delay(SWIPE_MOVE_MS)
+            send(MotionEvent.ACTION_MOVE, from + (to - from) * i / moves)
+        }
+        if (moves == 0) delay(TAP_MS)
+        send(MotionEvent.ACTION_UP, to)
     }
 
     private fun settled(a: PageOffers, b: PageOffers): Boolean =
@@ -1008,6 +1149,13 @@ class ShoppingSession(
         private const val PAGE_LOAD_TIMEOUT_MS = 15_000L
         private const val READ_INTERVAL_MS = 1_500L
         private const val MAX_READS = 8
+        /** Fewer linked results than this on a page, and the pane is swiped for more. */
+        private const val FEW_OFFERS = 6
+        private const val MORE_SWIPES = 3
+        private const val SWIPE_MOVES = 12
+        private const val SWIPE_MOVE_MS = 16L
+        private const val SWIPE_SETTLE_MS = 1_200L
+        private const val TAP_MS = 80L
         /** Reads while a card isn't live yet; Flipkart's list can take 15 s after loading to settle. */
         private const val LIVE_WAIT_READS = 12
         private const val LOGIN_RETRY_DELAY_MS = 2_500L
@@ -1025,6 +1173,7 @@ class ShoppingSession(
         private const val LOGIN_PROBLEM = "The site asked you to log in."
         private const val LOCATION_PROBLEM = "The site asked for a delivery address."
         private const val BILL_SCRIPT = "bill_reader.js"
+        private val MARKETPLACE_RE = Regex("[?&]marketplace=([A-Za-z_]+)")
         /** Prices on quick-commerce sites change often; older results are searched again. */
         private const val CACHE_MS = 20 * 60 * 1000L
         /** A login or address wall may be gone by then, e.g. Instamart's, which comes and goes. */

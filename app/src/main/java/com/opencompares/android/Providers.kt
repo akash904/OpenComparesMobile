@@ -142,14 +142,16 @@ val MVP_PROVIDERS = listOf(
         displayName = "Amazon.in",
         urlTemplate = "https://www.amazon.in/s?k={QUERY}",
         homeUrl = "https://www.amazon.in/",
-        defaultZoom = 90
+        defaultZoom = 90,
+        cartUrl = "https://www.amazon.in/gp/cart/view.html"
     ),
     Provider(
         key = "flipkart",
         displayName = "Flipkart",
         urlTemplate = "https://www.flipkart.com/search?q={QUERY}",
         homeUrl = "https://www.flipkart.com/",
-        defaultZoom = 65
+        defaultZoom = 65,
+        cartUrl = "https://www.flipkart.com/viewcart?marketplace=FLIPKART"
     ),
     Provider(
         key = "meesho",

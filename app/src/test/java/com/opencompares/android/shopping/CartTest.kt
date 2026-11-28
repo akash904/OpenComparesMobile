@@ -53,6 +53,21 @@ class CartTest {
     }
 
     @Test
+    fun marketplaceBills() {
+        // Amazon.in's cart, and Flipkart's price details after "View price details".
+        val amazon = BillParser.parse(JSONObject("""{"found":true,"rows":[{"label":"Items","amount":1349},
+            {"label":"Delivery","amount":0},{"label":"Marketplace Fee","amount":5}],"toPay":1354,"freeDeliveryAbove":null}"""))!!
+        assertEquals(1349.0, amazon.itemTotal!!, 0.0)
+        assertEquals(ChargeKind.Platform, amazon.lines[2].kind)
+        assertEquals(5.0, amazon.extra!!, 0.0)
+
+        val flipkart = BillParser.parse(JSONObject("""{"found":true,"rows":[{"label":"Selling Price","amount":1862},
+            {"label":"Fees","amount":41},{"label":"Discounts","amount":-219}],"toPay":1684,"freeDeliveryAbove":null}"""))!!
+        assertEquals(1862.0, flipkart.itemTotal!!, 0.0)
+        assertEquals(41.0, flipkart.extra!!, 0.0)
+    }
+
+    @Test
     fun noBillOnThePageIsNull() {
         assertNull(BillParser.parse(JSONObject("""{"found":false,"rows":[],"toPay":null}""")))
     }

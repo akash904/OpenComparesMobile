@@ -24,9 +24,12 @@ object MatchPrompts {
     const val PER_SITE = 10
 
     val INSTRUCTIONS = """
-        You match a shopper's grocery list to listings an app read from shopping sites in India.
+        You match a shopper's list to listings an app read from shopping sites in India.
         For each wanted item, pick on each site the one listing that is that item: the same product,
         the same brand if one was named, the same variant (toned or full cream, flavour, and so on).
+        For electronics, gadgets and appliances, the same model, and the same storage, capacity or
+        wattage if one was asked for; a colour only matters when the shopper named one. An accessory
+        for the item, such as a cover, case, charger or refill, is not the item.
         Prefer a pack size that fits the amount wanted. If nothing on a site is really that item,
         leave that site out of "ids" rather than picking something different.
         For a site left out, you may put its closest listing in "similar": another brand, variant

@@ -5,7 +5,8 @@
  * price, and reads or presses its ADD button or quantity stepper. One action per run: the app
  * waits between runs so the site can update. It never goes near checkout or payment.
  *
- * Called with {mode: "find" | "add" | "plus" | "minus" | "variant" | "confirm" | "lines" | "removeOne", name, price, force}.
+ * Called with {mode: "find" | "add" | "plus" | "minus" | "variant" | "confirm" | "lines" | "removeOne" | "page" |
+ * "pageAdd", name, price, force}.
  * force presses even when the card doesn't look live yet, after the app has waited long enough.
  * "lines" and "removeOne" work on a cart page without a name: they count every line's items,
  * or take one item out of the first line, returning {lines, units, pressed}.
@@ -148,6 +149,20 @@
   function stepper(card) {
     var inc = card.querySelector('[aria-label*="increase" i], [aria-label*="increment" i]');
     var dec = card.querySelector('[aria-label*="decrease" i], [aria-label*="decrement" i], [aria-label*="remove" i]');
+    // Amazon: "Increase quantity by one" with a count that reads "1 in cart" (search page) or
+    // is in the button's own label, "..., Quantity is 1" (cart page). At 1 the other side says
+    // "Minimum quantity is 1" or is "Delete <product>", which takes out the whole line, so
+    // it only counts as − then.
+    if (inc) {
+      var labelled = /quantity is (\d{1,2})\b/i.exec(inc.getAttribute("aria-label") || "");
+      for (var b1 = inc.parentElement, d1 = 0; b1 && d1 < 4; b1 = b1.parentElement, d1++) {
+        var inCart = /(?:^|\n)\s*(\d{1,2}) in cart\s*(?:\n|$)/i.exec(b1.innerText || "") || labelled;
+        if (!inCart) continue;
+        var n1 = parseInt(inCart[1], 10);
+        var less = dec || (n1 === 1 ? b1.querySelector('[aria-label*="minimum quantity" i], [aria-label^="delete" i]') : null);
+        return { count: n1, plus: clickable(inc), minus: less ? clickable(less) : null };
+      }
+    }
     // Labelled icon pairs with the count drawn elsewhere between them (Instamart): a "remove"
     // control and an "add" control under one parent, and a number in that parent.
     var minusish = card.querySelector('[aria-label*="decre" i], [data-testid*="remove" i], [data-testid*="minus" i], [data-testid*="decrement" i]');
@@ -260,7 +275,10 @@
       var el = walker.currentNode.parentElement;
       if (!el) continue;
       var text = el.innerText || el.textContent;
-      if (norm(text) !== want && !(loose && wantShort && stripped(text) === wantShort)) continue;
+      var line = norm(text);
+      // The name can be a brand line followed by this one ("boAt" + "Airdopes 141 ...").
+      var withBrand = line.length >= 12 && want.length > line.length && want.slice(-line.length - 1) === " " + line;
+      if (line !== want && !withBrand && !(loose && wantShort && stripped(text) === wantShort)) continue;
       for (var a = el.parentElement, depth = 0; a && a !== document.body && depth < 10; a = a.parentElement, depth++) {
         if (isList(a)) break;
         if (hasControl(a)) {
@@ -368,11 +386,56 @@
     return JSON.stringify({ found: false, picker: true });
   }
 
+  // Amazon's button text is a box over a hidden submit input, which is what takes the press.
+  function submitFor(el) {
+    for (var p = el, i = 0; p && i < 3; p = p.parentElement, i++) {
+      var input = p.querySelector("input[type=submit]");
+      if (input && input.getBoundingClientRect().width > 0) return input;
+    }
+    return el;
+  }
+
+  // Some Flipkart products show Add to cart as a bare cart icon in the bar with "Buy now":
+  // the one box there with a picture and no words.
+  function cartIconBesideBuyNow() {
+    var buy = null;
+    var leaves = document.body.querySelectorAll("div, span");
+    for (var i = 0; i < leaves.length && !buy; i++) {
+      if (!leaves[i].firstElementChild && /^buy now\b/i.test(visibleText(leaves[i]))) buy = leaves[i];
+    }
+    for (var bar = buy && buy.parentElement, up = 0; bar && up < 12; bar = bar.parentElement, up++) {
+      if (bar.getBoundingClientRect().width < window.innerWidth * 0.9) continue;
+      var icons = Array.prototype.filter.call(bar.querySelectorAll("div, span, button"), function (e) {
+        var r = e.getBoundingClientRect();
+        return r.width >= 24 && r.width <= 64 && r.height >= 24 && r.height <= 64 && !e.contains(buy) &&
+          !(e.innerText || "").trim() && e.querySelector("svg");
+      });
+      var outer = icons.filter(function (e) { return !icons.some(function (f) { return f !== e && f.contains(e); }); });
+      return outer.length === 1 ? outer[0] : null;
+    }
+    return null;
+  }
+
+  // The count on the site's cart icon at the top of the page, or null.
+  function cartBadge() {
+    var amazon = document.getElementById("nav-cart-count");
+    if (amazon) return parseInt(amazon.textContent, 10);
+    var all = document.body.querySelectorAll("div, span");
+    for (var i = 0; i < all.length; i++) {
+      var e = all[i];
+      if (e.firstElementChild || !/^\d{1,2}$/.test((e.textContent || "").trim())) continue;
+      var r = e.getBoundingClientRect();
+      if (r.width > 0 && r.top >= 0 && r.top < 90 && r.left > window.innerWidth * 0.6) return parseInt(e.textContent, 10);
+    }
+    return null;
+  }
+
   // Every line's stepper on a cart page, without knowing the product names.
   function cartSteppers() {
     var found = [];
     function keep(s) {
-      var known = found.some(function (f) { return f.minus === s.minus; });
+      // Amazon draws one line's count twice (a label and a spin box) around the same +.
+      var known = found.some(function (f) { return f.minus === s.minus || (s.plus && f.plus === s.plus); });
       if (!known) found.push(s);
     }
     // Counts that say themselves in words come first (Instamart's "Current item count is 1"):
@@ -441,6 +504,65 @@
     return JSON.stringify({ lines: steps.length, units: units, pressed: pressed });
   }
 
+  // A product's own page, for sites whose search cards have no ADD (Flipkart), or whose card
+  // ADD is for a quick-delivery service with its own cart (Amazon Now): "page" reads whether it
+  // has an "Add to cart" button or already says "Go to cart", and "pageAdd" presses Add to cart.
+  // Only that button: never "Buy now". Returns the card fields plus badge, the count on the
+  // site's cart icon, which shows an add on pages that don't say "Go to cart".
+  if (args.mode === "page" || args.mode === "pageAdd") {
+    // Normal delivery: Amazon's "Ways to buy" starts on "within 9 mins" (Amazon Now) over
+    // "Sat, 28 Nov". Choosing an option adds nothing; the next read sees the page after it.
+    var QUICK_RE = /^within \d+ ?(?:mins?|minutes|hrs?|hours)\b/i;
+    var DATED_RE = /\b(?:\d{1,2} (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|today|tomorrow)\b/i;
+    var radios = document.querySelectorAll("[role=radio]");
+    var quickChosen = false, normal = null;
+    for (var o = 0; o < radios.length; o++) {
+      var rt = visibleText(radios[o]);
+      if (QUICK_RE.test(rt)) quickChosen = quickChosen || radios[o].getAttribute("aria-checked") === "true";
+      else if (!normal && DATED_RE.test(rt)) normal = radios[o];
+    }
+    if (quickChosen && normal) {
+      press(normal);
+      return JSON.stringify({ found: true, live: false, count: 0, canAdd: false, canPlus: false, outOfStock: false, badge: cartBadge() });
+    }
+    var toCart = null, goToCart = false;
+    var controls = document.body.querySelectorAll("button, [role=button], input[type=submit], input[type=button], div, span, h4");
+    for (var n = controls.length - 1; n >= 0; n--) {
+      var x = controls[n];
+      var isInput = x.tagName === "INPUT";
+      if (!isInput && x.firstElementChild) continue;
+      var label = isInput ? (x.value || "").trim() : visibleText(x);
+      if (!label || label.length > 14 || x.getBoundingClientRect().width === 0) continue;
+      if (/^(go to (cart|bag)|added to cart)$/i.test(label)) goToCart = true;
+      else if (!toCart && /^add to (cart|bag)$/i.test(label)) toCart = isInput ? x : submitFor(clickable(x));
+    }
+    // The icon takes only a real finger, not a press from a script: the app taps it at "tap"
+    // (page pixels). Once added it gets a tick, so "mark", how many shapes it draws, changes.
+    var icon = !toCart && !goToCart ? cartIconBesideBuyNow() : null;
+    if (icon) toCart = icon;
+    var pageLive = live(toCart);
+    var tap = null;
+    if (args.mode === "pageAdd" && toCart && pageLive && !goToCart) {
+      if (icon) {
+        var ib = icon.getBoundingClientRect();
+        tap = { x: ib.left + ib.width / 2, y: ib.top + ib.height / 2, width: window.innerWidth, height: window.innerHeight };
+      } else {
+        press(toCart);
+      }
+    }
+    return JSON.stringify({
+      found: !!toCart || goToCart,
+      live: pageLive,
+      count: goToCart ? 1 : 0,
+      canAdd: !!toCart && !goToCart,
+      canPlus: false,
+      outOfStock: !toCart && !goToCart && OOS_RE.test((document.body.innerText || "").slice(0, 3000)),
+      badge: cartBadge(),
+      mark: icon ? icon.querySelectorAll("svg, path, circle").length : null,
+      tap: tap
+    });
+  }
+
   var cards = findCards();
   function priceIn(el) {
     return !priceRe || priceRe.test((el.innerText || "").replace(/,/g, ""));
@@ -458,8 +580,12 @@
     return JSON.stringify({ found: false, count: 0, canAdd: false, canPlus: false, outOfStock: false, cardText: null, candidates: cards.length });
   }
 
-  var step = stepper(card);
-  var add = step ? null : addButton(card);
+  // Amazon cards that offer Amazon Now as well as normal delivery ("One-time purchase") have
+  // buttons for Amazon Now only, which fill a separate cart: normal delivery is added from the
+  // product page instead.
+  var quickOnly = /\bone-time purchase\b/i.test(card.innerText || "");
+  var step = quickOnly ? null : stepper(card);
+  var add = step || quickOnly ? null : addButton(card);
   var count = step ? step.count : 0;
 
   // A list can be drawn again just after it appears (Flipkart), replacing every card: only press

@@ -10,6 +10,10 @@
 (function () {
   var HEADING_RE = /^(bill details|bill summary|price details|order summary|payment summary|bill)$/i;
   var TOTAL_RE = /^(to pay|you pay|grand total|total payable|total amount|amount payable|net payable|order total|total)$/i;
+  // A cart page without a bill heading (Amazon's) starts its bill at the item total.
+  var ITEMS_RE = /^(items?|item total|subtotal)$/i;
+  // Money off, which some sites show without a minus sign (Flipkart's "Discounts ₹219").
+  var DISCOUNT_RE = /discount|saving|coupon/i;
   // Side notes inside a line, such as Amazon's "Free for" (Prime) or "Inclusive of taxes": not line names.
   var NOTE_RE = /^(free\b|for\b|inclusive|incl\.|includes\b|prime\b)/i;
   var SKIP_RE = /tip|donation|feeding india|charity/i;
@@ -24,6 +28,11 @@
       if (/line-through/.test(getComputedStyle(e).textDecorationLine || "")) return true;
     }
     return false;
+  }
+
+  // "Order Total:" is "Order Total".
+  function bare(t) {
+    return t.replace(/\s*:$/, "");
   }
 
   function rupees(t) {
@@ -55,7 +64,27 @@
   var all = pieces(document.body);
   var start = -1;
   for (var i = 0; i < all.length; i++) {
-    if (HEADING_RE.test(all[i].text)) { start = i; break; }
+    if (HEADING_RE.test(bare(all[i].text))) { start = i; break; }
+  }
+  for (var h = 0; start < 0 && h + 1 < all.length; h++) {
+    if (ITEMS_RE.test(bare(all[h].text)) && AMOUNT_RE.test(all[h + 1].text)) start = h - 1;
+  }
+  // Flipkart keeps its bill behind "View price details": open it once (it orders nothing),
+  // and the next read finds it.
+  if (start < 0 && !window.__ocBillOpened) {
+    var links = document.body.querySelectorAll("div, span, a, button");
+    for (var v = 0; v < links.length; v++) {
+      var link = links[v];
+      if (link.firstElementChild || !/^view (price )?details$/i.test((link.innerText || "").trim())) continue;
+      window.__ocBillOpened = true;
+      var box = link.getBoundingClientRect();
+      var at = { bubbles: true, cancelable: true, clientX: box.left + 5, clientY: box.top + 5, pointerId: 1, pointerType: "touch", isPrimary: true, button: 0, buttons: 1 };
+      link.dispatchEvent(new PointerEvent("pointerdown", at));
+      at.buttons = 0;
+      link.dispatchEvent(new PointerEvent("pointerup", at));
+      link.click();
+      break;
+    }
   }
   if (start < 0) {
     var empty = /your (shopping )?(cart|basket) is( getting)? (empty|lonely)|cart is empty|no items in (your )?cart/i.test(
@@ -74,7 +103,9 @@
       // A struck-through amount is the old price; the other one counts. FREE means 0.
       var live = amounts.filter(function (a) { return !a.struck; });
       var pick = live.length ? live[live.length - 1] : amounts[amounts.length - 1];
-      if (pick) rows.push({ label: label, amount: pick.free ? 0 : rupees(pick.text) });
+      var amount = pick && (pick.free ? 0 : rupees(pick.text));
+      if (pick && DISCOUNT_RE.test(label) && amount > 0) amount = -amount;
+      if (pick) rows.push({ label: label, amount: amount });
     }
     label = null;
     amounts = [];
@@ -92,7 +123,7 @@
     }
     // A new label: finish the previous row first.
     if (label && amounts.length) flush();
-    if (TOTAL_RE.test(p.text)) {
+    if (TOTAL_RE.test(bare(p.text))) {
       // The total's amount is the next amount on the page.
       for (var k = j + 1; k < all.length && k < j + 6; k++) {
         if (AMOUNT_RE.test(all[k].text) && !all[k].struck) { toPay = rupees(all[k].text); break; }
@@ -100,7 +131,7 @@
       break;
     }
     if (p.text.length <= 40 && /[a-z]/i.test(p.text)) {
-      label = p.text;
+      label = bare(p.text);
       amounts = [];
     }
   }

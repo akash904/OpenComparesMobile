@@ -17,15 +17,15 @@ data class BillLine(val label: String, val amount: Double) {
                 "small cart" in l || "small order" in l || "low cart" in l || "minimum order" in l -> ChargeKind.SmallCart
                 "delivery" in l -> ChargeKind.Delivery
                 "handling" in l || "packaging" in l -> ChargeKind.Handling
-                "platform" in l || "convenience" in l -> ChargeKind.Platform
+                "platform" in l || "convenience" in l || "marketplace" in l -> ChargeKind.Platform
                 "surge" in l || "rain" in l || "late night" in l || "peak" in l -> ChargeKind.Surge
                 else -> ChargeKind.Other
             }
         }
 
     private companion object {
-        // Flipkart's is "Price (1 item)".
-        val ITEMS_RE = Regex("""^(items? total|item total|sub ?total|mrp total|items? price|cart total|price \(\d+ items?\))""")
+        // Flipkart's is "Price (1 item)" or "Selling Price", Amazon's "Items".
+        val ITEMS_RE = Regex("""^(items?$|items? total|item total|sub ?total|mrp total|items? price|cart total|selling price|price \(\d+ items?\))""")
         val DISCOUNT_RE = Regex("""discount|saving|coupon|offer|cashback|promo""")
     }
 }
@@ -72,7 +72,13 @@ data class CardState(
     /** A pack-size picker is open over the page (after "variant" or "confirm"). */
     val picker: Boolean = false,
     /** The card's buttons work; false while a site is still wiring them up, and nothing was pressed. */
-    val live: Boolean = true
+    val live: Boolean = true,
+    /** On a product page: the count on the site's cart icon, if it shows one. */
+    val badge: Int? = null,
+    /** On a product page whose Add to cart is a bare icon: how it is drawn, which changes once added. */
+    val mark: Int? = null,
+    /** Where the app must tap with a real finger, for a button a script can't press. */
+    val tap: PageTap? = null
 ) {
     companion object {
         fun parse(json: JSONObject) = CardState(
@@ -82,10 +88,18 @@ data class CardState(
             canAdd = json.optBoolean("canAdd"),
             canPlus = json.optBoolean("canPlus"),
             outOfStock = json.optBoolean("outOfStock"),
-            picker = json.optBoolean("picker")
+            picker = json.optBoolean("picker"),
+            badge = if (json.has("badge") && !json.isNull("badge")) json.optInt("badge") else null,
+            mark = if (json.has("mark") && !json.isNull("mark")) json.optInt("mark") else null,
+            tap = json.optJSONObject("tap")?.let { t ->
+                PageTap(t.optDouble("x").toFloat(), t.optDouble("y").toFloat(), t.optDouble("width").toFloat(), t.optDouble("height").toFloat())
+            }
         )
     }
 }
+
+/** A point on a page, in the page's own pixels, and the page's size in them. */
+data class PageTap(val x: Float, val y: Float, val pageWidth: Float, val pageHeight: Float)
 
 /** A cart page's lines as the cart script sees them: lines with a stepper, and items across them. */
 data class CartLines(

@@ -77,6 +77,14 @@ class OffersTest {
         assertEquals("₹141", formatRupees(141.0))
     }
 
+    @Test
+    fun rupeesGroupThousandsTheIndianWay() {
+        assertEquals("₹1,707", formatRupees(1707.0))
+        assertEquals("₹1,24,999", formatRupees(124999.0))
+        assertEquals("₹12,34,567.50", formatRupees(1234567.5))
+        assertEquals("₹999", formatRupees(999.0))
+    }
+
     private fun offer(price: Double, mrp: Double?, qty: String?) = Offer(
         name = "x", price = price, mrp = mrp, discountText = null, quantity = Quantity.parse(qty),
         quantityText = qty, etaText = null, inStock = true, canAdd = true, link = null
