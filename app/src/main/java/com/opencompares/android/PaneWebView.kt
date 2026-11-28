@@ -116,8 +116,10 @@ class PaneWebViewStore {
         if (paused) return
         paused = true
         views.values.forEach { it.onPause() }
-        // Pauses JavaScript timers for every WebView in the app, saving battery in the background.
-        views.values.firstOrNull()?.pauseTimers()
+        // JavaScript timers are shared by every WebView in the app, so they pause only when no
+        // screen needs its sites: a second copy of the app's screen going out of sight must not
+        // freeze the sites of the one on screen.
+        if (sharedTimers.idle(this)) views.values.firstOrNull()?.pauseTimers()
     }
 
     /**
@@ -127,13 +129,39 @@ class PaneWebViewStore {
      */
     fun onResume() {
         paused = false
+        sharedTimers.live(this)
         views.values.firstOrNull()?.resumeTimers()
         views.values.forEach { it.onResume() }
     }
 
     fun destroyAll() {
+        sharedTimers.idle(this)
         views.values.forEach { it.destroyNow() }
         views.clear()
+    }
+
+    private companion object {
+        val sharedTimers = SharedTimers()
+    }
+}
+
+/**
+ * Tracks which owners need the app's JavaScript timers running. WebView's pauseTimers and
+ * resumeTimers act on every WebView in the process, so one owner going idle may pause them
+ * only once no other owner is live.
+ */
+internal class SharedTimers {
+    private val live = mutableSetOf<Any>()
+
+    /** [owner] needs timers running. */
+    fun live(owner: Any) {
+        live += owner
+    }
+
+    /** [owner] no longer needs timers; returns whether they may pause now. */
+    fun idle(owner: Any): Boolean {
+        live -= owner
+        return live.isEmpty()
     }
 }
 
