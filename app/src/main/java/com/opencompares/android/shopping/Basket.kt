@@ -221,6 +221,21 @@ class BasketResult(val items: List<ItemPlan>, siteKeys: List<String>) {
     /** Items no site had. */
     val unavailable: List<WantedItem> = items.filter { it.options.isEmpty() }.map { it.item }
 
+    /**
+     * These prices with [option] as its site's pick for the item at [index]: what was picked on
+     * that site before joins the item's alternatives, so nothing the shopper was shown is lost.
+     */
+    fun withPick(index: Int, option: ItemOption): BasketResult {
+        val plan = items.getOrNull(index) ?: return this
+        val replaced = plan.options.firstOrNull { it.providerKey == option.providerKey }?.takeIf { it != option }
+        val updated = plan.copy(
+            options = (plan.options.filter { it.providerKey != option.providerKey } + option).sortedBy { it.cost },
+            alternatives = listOfNotNull(replaced) + plan.alternatives.filter { it != option },
+            similar = plan.similar.filter { it != option }
+        )
+        return BasketResult(items.mapIndexed { i, p -> if (i == index) updated else p }, (sites.map { it.providerKey } + option.providerKey).distinct())
+    }
+
     companion object {
         fun from(searches: List<ItemSearch>, matches: Matches, siteKeys: List<String>): BasketResult {
             // On equal prices, prefer the site that has more of the list: fewer orders to place.

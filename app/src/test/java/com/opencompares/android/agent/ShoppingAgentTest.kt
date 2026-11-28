@@ -98,6 +98,32 @@ class ShoppingAgentTest {
     }
 
     @Test
+    fun useThisSwapsThePickAndKeepsTheOldOneOnTheShortlist() {
+        val book = ListingBook()
+        val pick = book.idFor("flipkart", mogra, "basmati")
+        val cheaper = book.idFor("flipkart", offer("Daawat Delight Basmati", 126.0, "1 kg"), "basmati")
+        val other = book.idFor("amazon", mini, "basmati")
+        val args = JSONObject(
+            """{"items":[{"name":"Basmati rice","search":"basmati","want":null,"count":1,
+               "picks":[{"id":"$pick","reason":"best"},{"id":"$other","reason":"Amazon's"}],
+               "alternatives":[{"id":"$cheaper","reason":"cheaper"}],"note":""}]}"""
+        )
+        val (chosen, _) = ShoppingAgent.parseResults(args, book, emptyList(), 1)
+        val result = ShoppingAgent.result(chosen, listOf("flipkart", "amazon")) { it }
+        val plan = result.items.single()
+        assertEquals(399.0, result.sites.first { it.providerKey == "flipkart" }.subtotal, 0.0)
+
+        val used = result.withPick(0, plan.alternatives.single())
+        val after = used.items.single()
+        // Daawat Delight is now Flipkart's pick, Mogra moved to the shortlist, Amazon's pick stays.
+        assertEquals(listOf("Daawat Delight Basmati", "Kohinoor Mini Mogra II Broken Grain Basmati Rice"), after.options.map { it.offer.name })
+        assertEquals(listOf("India Gate Mogra Basmati Rice"), after.alternatives.map { it.offer.name })
+        assertEquals(126.0, used.sites.first { it.providerKey == "flipkart" }.subtotal, 0.0)
+        // Using the pick it already has changes nothing on that site.
+        assertEquals(after.options, used.withPick(0, after.options.first()).items.single().options)
+    }
+
+    @Test
     fun anItemAlreadyOnTheListKeepsItsId() {
         val current = listOf(com.opencompares.android.shopping.WantedItem("Basmati rice", "basmati", "5 kg", 1, id = 3))
         val (chosen, next) = ShoppingAgent.parseResults(JSONObject("""{"items":[{"name":"basmati rice","search":"basmati","want":null,"count":2,"picks":[],"note":""}]}"""), ListingBook(), current, 4)

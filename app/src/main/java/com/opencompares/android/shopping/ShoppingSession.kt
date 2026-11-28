@@ -85,6 +85,17 @@ sealed interface ChatEntry {
     data class CartCard(override val id: Long, val comparison: CartComparison) : ChatEntry
 }
 
+/**
+ * A product's name cut to about [max] characters at a word, for progress lines: "Pansari
+ * 2-Years Aged Premium Quality…" rather than "…Quality Tas".
+ */
+fun shortName(name: String, max: Int = 40): String {
+    if (name.length <= max) return name
+    val cut = name.take(max)
+    val space = cut.lastIndexOf(' ')
+    return (if (space > max / 2) cut.take(space) else cut).trimEnd(' ', '|', '&', ',', '-', '(', '/', ':') + "…"
+}
+
 /** What the app is busy with, in words; [withSteps] adds each site's step on its own line. */
 fun ShoppingWork.describe(withSteps: Boolean = true): String = when (this) {
     ShoppingWork.Thinking -> "Reading your list…"
@@ -226,6 +237,9 @@ class ShoppingSession(
      * False: the earlier one-reply chat, then a search and a match.
      */
     var agentMode = true
+
+    /** What the agent has done so far in the current run, for the list under the progress line. */
+    val runSteps = mutableStateListOf<String>()
 
     /** Listings the agent has seen in this chat, by id. */
     private val book = ListingBook()
@@ -385,14 +399,37 @@ class ShoppingSession(
                 "Sites on now: " + driver.siteKeys.joinToString { driver.siteName(it) }
             }
         )
+        runSteps.clear()
+        // What the agent did since its last turn, to say what it is thinking about now.
+        val lastBatch = mutableSetOf<String>()
+        var turns = 0
+        var listings = 0
+        var pages = 0
         val loop = AgentLoop(tools, turn = { input, definitions ->
-            work = ShoppingWork.Thinking
+            work = ShoppingWork.Acting(
+                when {
+                    turns++ == 0 -> "Working out what you want…"
+                    "show_results" in lastBatch -> "Writing a reply…"
+                    "product_details" in lastBatch -> "Comparing what $pages product page${if (pages == 1) "" else "s"} say…"
+                    "search_site" in lastBatch -> "Going through $listings listings…"
+                    else -> "Deciding the next step…"
+                }
+            )
+            lastBatch.clear()
             chatGpt.turn(ShoppingAgent.INSTRUCTIONS, input, definitions).also {
                 if (debugLog) Log.d(TAG, "agent turn: ${it.items.joinToString { i -> i.optString("type") + ":" + i.optString("name") + i.optString("arguments").take(300) }}")
             }
         })
         val result = loop.run(agentInput) { step ->
-            if (step.output.isEmpty()) work = ShoppingWork.Acting(stepText(driver, step))
+            if (step.output.isEmpty()) {
+                work = ShoppingWork.Acting(stepText(driver, step))
+            } else {
+                lastBatch += step.tool
+                val found = runCatching { JSONObject(step.output).optJSONArray("listings")?.length() }.getOrNull()
+                if (step.tool == "search_site") listings += found ?: 0
+                if (step.tool == "product_details") pages++
+                doneText(driver, step, found)?.let { runSteps += it }
+            }
         }
         val reply = result.text.trim()
         when {
@@ -403,10 +440,43 @@ class ShoppingSession(
         if (auto != null && picked != null) autoFill(driver, auto, picked)
     }
 
+    /** A tool call the agent finished, for the list of steps under the progress line. */
+    private fun doneText(driver: PaneDriver, step: AgentStep, listings: Int?): String? = when (step.tool) {
+        "search_site" -> "Searched ${step.args.optString("site")} for “${step.args.optString("query")}”: " +
+            (listings?.let { "$it listings" } ?: runCatching { JSONObject(step.output).optString("status") }.getOrNull().orEmpty().ifEmpty { "nothing found" })
+        "product_details" -> book[step.args.optString("id")]?.let { "Read ${shortName(it.offer.name)} on ${driver.siteName(it.site)}" }
+        "show_results" -> "Showed the choices"
+        "check_extra_charges" -> "Asked you which carts to fill"
+        "open_cart" -> "Opened a cart"
+        "set_sites" -> "Changed the sites"
+        else -> null
+    }
+
+    /**
+     * "Use this" on a prices card: [option] becomes its site's pick for [plan]'s item on that card,
+     * at once, with no message and no new run. The agent hears of it with the next message.
+     */
+    fun usePick(entryId: Long, plan: ItemPlan, option: ItemOption, siteName: String) {
+        if (work != ShoppingWork.Idle) return
+        val at = entries.indexOfFirst { it.id == entryId }
+        val entry = entries.getOrNull(at) as? ChatEntry.ResultCard ?: return
+        val index = entry.result.items.indexOfFirst { it.item.id == plan.item.id && it.item.name == plan.item.name }
+        if (index < 0) return
+        val updated = entry.result.withPick(index, option)
+        entries[at] = entry.copy(result = updated)
+        if (lastResult === entry.result) lastResult = updated
+        agentInput.put(
+            JSONObject().put("role", "user").put(
+                "content",
+                "(The shopper tapped Use this: \"${option.offer.name}\" on $siteName, ${formatRupees(option.cost)}, is now the pick there for ${plan.item.name}.)"
+            )
+        )
+    }
+
     /** What the agent is doing, for the chat's progress line and the run's notification. */
     private fun stepText(driver: PaneDriver, step: AgentStep): String = when (step.tool) {
         "search_site" -> "Searching ${step.args.optString("site")} for “${step.args.optString("query")}”…"
-        "product_details" -> book[step.args.optString("id")]?.let { "Reading ${it.offer.name.take(40)} on ${driver.siteName(it.site)}…" } ?: "Reading a product page…"
+        "product_details" -> book[step.args.optString("id")]?.let { "Reading ${shortName(it.offer.name)} on ${driver.siteName(it.site)}…" } ?: "Reading a product page…"
         "show_results" -> "Showing the choices…"
         else -> "Working…"
     }
@@ -463,7 +533,7 @@ class ShoppingSession(
         val link = offer.link ?: return null
         productPages[link]?.let { return it }
         val read = lockOf(site).withLock {
-            siteActivity[site] = SiteActivity("Reading ${offer.name.take(30)}", SiteActivity.State.Working)
+            siteActivity[site] = SiteActivity("Reading ${shortName(offer.name, 30)}", SiteActivity.State.Working)
             val loadsBefore = driver.loads(site)
             driver.navigate(site, link)
             withTimeoutOrNull(PAGE_LOAD_TIMEOUT_MS) { snapshotFlow { driver.loads(site) }.first { it > loadsBefore } }
@@ -492,7 +562,7 @@ class ShoppingSession(
         if (work != ShoppingWork.Idle || link in productPages) return
         job = scope.launch {
             readingPage = link
-            work = ShoppingWork.Acting("Reading ${offer.name.take(40)} on ${driver.siteName(site)}…")
+            work = ShoppingWork.Acting("Reading ${shortName(offer.name)} on ${driver.siteName(site)}…")
             try {
                 if (readProductPage(driver, site, offer) == null) {
                     add { ChatEntry.FromAssistant(it, "${driver.siteName(site)}'s product page didn't load. Open it on the site instead.", isError = true) }
@@ -967,7 +1037,7 @@ class ShoppingSession(
         if (!openCart(driver, site, list.map { it.first })) return null
         var removed = 0
         for ((offer, units) in list) {
-            show("removing ${offer.name.take(30)}")
+            show("removing ${shortName(offer.name, 30)}")
             // Cart pages draw their items a moment after loading: wait for this one. A press
             // while the page is still loading can be lost (Amazon's).
             for (attempt in 0 until MAX_READS) {

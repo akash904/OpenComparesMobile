@@ -155,12 +155,18 @@ fun ShoppingChat(
                     onOpenOffer(v.option.providerKey, link)
                 }
             } else null,
-            chooseLabel = if (v.similar) "Use instead" else "Choose",
-            // Choosing is a message, only for the newest prices, and not while the app works.
-            onChoose = if (v.entryId == lastResultId && idle && signedIn) {
+            // As the card is now: a product put in use since the view opened shows as in use.
+            inUse = currentPlan(session, v)?.options?.contains(v.option) == true,
+            onUse = if (v.entryId == lastResultId && idle) {
                 {
                     viewing = null
-                    onSend(chooseMessage(v.plan, v.option, v.similar, siteName))
+                    session.usePick(v.entryId, v.plan, v.option, siteName(v.option.providerKey))
+                }
+            } else null,
+            onFindElsewhere = if (idle && signedIn) {
+                {
+                    viewing = null
+                    onSend(findElsewhereMessage(v.option, siteName))
                 }
             } else null,
             onDismiss = { viewing = null }
@@ -271,8 +277,10 @@ fun ShoppingChat(
                             siteName = siteName,
                             onView = { plan, option, similar -> viewing = Viewing(entry.id, plan, option, similar) },
                             // Choosing a product is a message to the assistant, so the chat shows what was asked.
-                            onChoose = if (entry.id == lastResultId && work == ShoppingWork.Idle && signedIn) {
-                                { plan, option, similar -> onSend(chooseMessage(plan, option, similar, siteName)) }
+                            // Use this puts a product in use on the card at once; only the newest
+                            // prices, and not while the app works.
+                            onChoose = if (entry.id == lastResultId && work == ShoppingWork.Idle) {
+                                { plan, option, _ -> session.usePick(entry.id, plan, option, siteName(option.providerKey)) }
                             } else null,
                             // Only the newest prices can go in the carts; older ones may be stale.
                             onCheckTotals = if (entry.id == lastResultId && work == ShoppingWork.Idle) {
@@ -302,7 +310,7 @@ fun ShoppingChat(
                     }
                 }
                 if (work != ShoppingWork.Idle) {
-                    item(key = "work") { WorkRow(work, onStop = session::stop, compact = compact, onWatch = onWatch) }
+                    item(key = "work") { WorkRow(work, onStop = session::stop, compact = compact, onWatch = onWatch, steps = session.runSteps) }
                 }
                 // What to tap next, until the shopper writes again: examples, steps after prices or
                 // bills, or the assistant's own suggestions.
@@ -602,19 +610,48 @@ private fun QuickReplyRow(replies: List<QuickReply>, onTap: (QuickReply) -> Unit
     }
 }
 
-/** What tapping Choose says to the assistant, so it sets the item to that product and finds it everywhere. */
-private fun chooseMessage(plan: ItemPlan, option: ItemOption, similar: Boolean, siteName: (String) -> String): String {
-    val product = "\"${option.offer.name}\" from ${siteName(option.providerKey)} (${formatRupees(option.offer.price)})"
-    return if (similar) "Use $product instead of ${plan.item.name}, and find it on every site"
-    else "Choose $product for ${plan.item.name}, and find it on every site"
-}
+/** The card's item as it is now, after any Use this, for the product view. */
+private fun currentPlan(session: ShoppingSession, v: Viewing): ItemPlan? =
+    (session.entries.firstOrNull { it.id == v.entryId } as? ChatEntry.ResultCard)?.result?.items
+        ?.firstOrNull { it.item.id == v.plan.item.id && it.item.name == v.plan.item.name }
+
+/** What Find on other sites asks the agent. */
+private fun findElsewhereMessage(option: ItemOption, siteName: (String) -> String): String =
+    "Find \"${option.offer.name}\" (${formatRupees(option.offer.price)} on ${siteName(option.providerKey)}) on the other sites too"
 
 /**
  * What the app is doing, with Stop. [compact] leaves out each site's step, which its pane
  * shows; [onWatch] offers to show the sites working.
  */
 @Composable
-private fun WorkRow(work: ShoppingWork, onStop: () -> Unit, compact: Boolean = false, onWatch: (() -> Unit)? = null) {
+private fun WorkRow(
+    work: ShoppingWork,
+    onStop: () -> Unit,
+    compact: Boolean = false,
+    onWatch: (() -> Unit)? = null,
+    /** What the agent has done so far in this run, newest last. */
+    steps: List<String> = emptyList()
+) {
+    Column {
+        WorkLine(work, onStop, compact, onWatch)
+        steps.takeLast(if (compact) 2 else MAX_STEPS_SHOWN).forEach { step ->
+            Text(
+                "✓ $step",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 28.dp, top = 2.dp)
+            )
+        }
+    }
+}
+
+/** Steps listed under the progress line, newest last. */
+private const val MAX_STEPS_SHOWN = 6
+
+@Composable
+private fun WorkLine(work: ShoppingWork, onStop: () -> Unit, compact: Boolean, onWatch: (() -> Unit)?) {
     val text = work.describe(withSteps = !compact)
     Row(verticalAlignment = Alignment.CenterVertically) {
         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -748,7 +785,6 @@ private fun ItemRows(
     onChoose: ((ItemPlan, ItemOption, similar: Boolean) -> Unit)?
 ) {
     // Choosing between sites' listings only makes sense when there is more than one.
-    val choose = onChoose?.takeIf { plan.options.size > 1 }
     Row(Modifier.fillMaxWidth()) {
         Text(plan.item.name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), modifier = Modifier.weight(1f))
         if (plan.item.amountText.isNotEmpty()) {
@@ -758,7 +794,7 @@ private fun ItemRows(
     plan.options.forEach { option ->
         OptionRow(
             option, isCheapest = plan.hasClearCheapest && option == plan.cheapest, siteName(option.providerKey), { onView(plan, option, false) },
-            chooseLabel = "Choose", onChoose = choose?.let { { it(plan, option, false) } }
+            chooseLabel = "", onChoose = null
         )
     }
     if (plan.options.size > 1 && !plan.hasClearCheapest) Hint("Same price on more than one site.")
@@ -777,10 +813,10 @@ private fun ItemRows(
         plan.alternatives.forEach { option ->
             OptionRow(
                 option, isCheapest = false, siteName(option.providerKey), { onView(plan, option, false) },
-                chooseLabel = "Choose", onChoose = onChoose?.let { { it(plan, option, false) } }
+                chooseLabel = "Use this", onChoose = onChoose?.let { { it(plan, option, false) } }
             )
         }
-        Hint("Not counted in the totals until you choose one.")
+        Hint("Not counted in the totals until you use one.")
     }
     if (plan.similar.isNotEmpty()) {
         Text(
@@ -791,10 +827,10 @@ private fun ItemRows(
         plan.similar.forEach { option ->
             OptionRow(
                 option, isCheapest = false, siteName(option.providerKey), { onView(plan, option, true) },
-                chooseLabel = "Use instead", onChoose = onChoose?.let { { it(plan, option, true) } }
+                chooseLabel = "Use this", onChoose = onChoose?.let { { it(plan, option, true) } }
             )
         }
-        Hint("Not counted in the totals.")
+        Hint("Not counted in the totals until you use one.")
     }
     plan.note?.let { Hint(it) }
 }

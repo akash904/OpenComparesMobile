@@ -18,6 +18,13 @@ class ProductDetailsTest {
     }
 
     @Test
+    fun longNamesAreCutAtAWord() {
+        assertEquals("Pansari 2-Years Aged Premium Quality…", shortName("Pansari 2-Years Aged Premium Quality Tasty Biryani, Pulav Basmati Rice"))
+        assertEquals("holygate Biryani Rice 1kg…", shortName("holygate Biryani Rice 1kg | 100% Pure & Natural Grains", 30))
+        assertEquals("Daawat Delight", shortName("Daawat Delight"))
+    }
+
+    @Test
     fun noRatingOrNoProduct() {
         val d = ProductDetails.parse(JSONObject("""{"found":true,"title":"Milton Thermosteel Carafe","rating":null,"ratings":null,"text":""}"""))!!
         assertNull(d.ratingLine)

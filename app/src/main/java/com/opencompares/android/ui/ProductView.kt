@@ -60,8 +60,12 @@ fun ProductView(
     onRead: (() -> Unit)?,
     /** Shows the product on the site, full screen; null while the app is busy in the sites. */
     onOpenOnSite: (() -> Unit)?,
-    chooseLabel: String,
-    onChoose: (() -> Unit)?,
+    /** It is already the pick on its site for this item. */
+    inUse: Boolean,
+    /** Makes it the pick on its site at once; null on older prices or while the app works. */
+    onUse: (() -> Unit)?,
+    /** Asks the agent to look for the same product on the other sites; null while the app works. */
+    onFindElsewhere: (() -> Unit)?,
     onDismiss: () -> Unit
 ) {
     val offer = option.offer
@@ -130,7 +134,14 @@ fun ProductView(
                 if (offer.link != null) {
                     OutlinedButton(onClick = { onOpenOnSite?.invoke() }, enabled = onOpenOnSite != null) { Text("Open on $siteName") }
                 }
-                if (onChoose != null) Button(onClick = onChoose) { Text(chooseLabel) }
+                if (inUse) {
+                    Text("In use for $itemName", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                } else if (onUse != null) {
+                    Button(onClick = onUse) { Text("Use this") }
+                }
+            }
+            if (onFindElsewhere != null) {
+                TextButton(onClick = onFindElsewhere) { Text("Find on other sites") }
             }
             if (offer.link != null && onOpenOnSite == null) {
                 Text(
