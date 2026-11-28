@@ -218,7 +218,9 @@ data class AddedItem(
     /** How many are in the cart now. */
     val inCart: Int,
     /** Why it isn't all there, in words, or null. */
-    val problem: String?
+    val problem: String?,
+    /** The shopper's own line in the cart ([offer]) is this item already, so nothing was added for it. */
+    val yours: Boolean = false
 ) {
     val addedByApp: Int get() = (inCart - before).coerceAtLeast(0)
     val complete: Boolean get() = inCart >= wanted
@@ -235,6 +237,10 @@ data class AddedItem(
         /** A listing already in the cart, as many as wanted or more: nothing to add. */
         fun alreadyThere(item: WantedItem, offer: Offer, wanted: Int, have: Int) =
             AddedItem(item, offer, wanted, before = have, inCart = have, problem = null)
+
+        /** The shopper's own [line] is this item already: it counts as bought here, as much as they put in. */
+        fun yours(item: WantedItem, line: CartLine) =
+            AddedItem(item, CartPlanner.offerOf(line), wanted = line.count, before = line.count, inCart = line.count, problem = null, yours = true)
     }
 }
 

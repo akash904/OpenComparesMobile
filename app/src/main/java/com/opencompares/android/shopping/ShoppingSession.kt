@@ -576,12 +576,13 @@ class ShoppingSession(
                 ShoppingAgent.showResultsParams
             ) { args -> agentShow(driver, args, run) },
             AgentTool(
-                "fill_carts",
-                "Asks the shopper which sites' carts to fill with the prices card in use, and waits for them. The app then " +
-                    "adds the items, reads each site's real bill with all charges, and returns the bills. The shopper may " +
-                    "close the dialog instead.",
-                ShoppingAgent.fillCartsParams
-            ) { args -> agentFillCarts(driver, auto, stringsOf(args.optJSONArray("sites"))) { run.filled = true } },
+                "apply_plan",
+                "Makes the carts match the prices card in use. The app asks the shopper which sites' carts to fill and waits " +
+                    "for them, reads each cart as it is, adds only what's missing (never twice), keeps any product the shopper " +
+                    "already put in that is a list item, takes out the take_out lines once the shopper says yes to each, then " +
+                    "reads each site's real bill with all charges and returns the bills. The shopper may say no instead.",
+                ShoppingAgent.applyPlanParams
+            ) { args -> agentApplyPlan(driver, auto, args) { run.filled = true } },
             AgentTool(
                 "read_cart",
                 "Reads a site's cart as it is now, whoever filled it: every line (product, count, price, pack size, " +
@@ -867,7 +868,11 @@ class ShoppingSession(
             ?.let { n -> if (n == 0) "No photos found" else "Looked at $n photo${if (n == 1) "" else "s"}" }
         "read_cart" -> "Read ${step.args.optString("site")}'s cart"
         "open_site_for_login" -> "Opened ${step.args.optString("site")} for you"
-        "fill_carts" -> if (runCatching { JSONObject(step.output).optString("status") }.getOrNull() == "filled") "Filled the carts and read the bills" else "No carts filled"
+        "apply_plan" -> when (runCatching { JSONObject(step.output).optString("status") }.getOrNull()) {
+            "filled" -> "Filled the carts and read the bills"
+            "done" -> "Changed the carts"
+            else -> "Left the carts as they were"
+        }
         "open_cart" -> "Opened a cart"
         "set_sites" -> "Changed the sites"
         else -> null
@@ -899,7 +904,7 @@ class ShoppingSession(
         "search_site" -> "Searching ${step.args.optString("site")} for “${step.args.optString("query")}”…"
         "product_details" -> book[step.args.optString("id")]?.let { "Reading ${shortName(it.offer.name)} on ${driver.siteName(it.site)}…" } ?: "Reading a product page…"
         "show_results" -> "Showing the choices…"
-        "fill_carts" -> "Waiting for you to choose the carts…"
+        "apply_plan" -> if (step.args.optBoolean("add_items", true)) "Waiting for you to choose the carts…" else "Checking the carts…"
         "look_at" -> "Looking at product photos…"
         "read_cart" -> "Reading ${step.args.optString("site")}'s cart…"
         "update_list" -> "Updating your list…"
@@ -1039,11 +1044,31 @@ class ShoppingSession(
     }
 
     /**
-     * fill_carts: the app asks the shopper which sites' carts to fill, as its own button does,
-     * and waits for the answer; then fills them, reads the bills and returns them. In auto mode
-     * the shopper already said yes: every site with any of the items is filled without asking.
+     * apply_plan: makes the carts match the prices card. Unless only lines are to come out, the
+     * app asks the shopper which sites' carts to fill, as its own button does, and waits for
+     * the answer; then the reconcile in [fill] adds what's missing, asks before taking out any
+     * line, and reads and returns the bills. In auto mode the shopper already said yes to
+     * filling: every site with any of the items is filled without asking.
      */
-    private suspend fun agentFillCarts(driver: PaneDriver, auto: AutoRun?, siteNames: List<String>, onFilled: () -> Unit): String {
+    private suspend fun agentApplyPlan(driver: PaneDriver, auto: AutoRun?, args: JSONObject, onFilled: () -> Unit): String {
+        val siteNames = stringsOf(args.optJSONArray("sites"))
+        val addItems = args.optBoolean("add_items", true)
+        // Lines to take out, by site key.
+        val asked = args.optJSONArray("take_out")
+        val takeOutAsked = HashMap<String, MutableList<Pair<String, Int>>>()
+        for (i in 0 until (asked?.length() ?: 0)) {
+            val o = asked!!.optJSONObject(i) ?: continue
+            val key = siteKey(driver, driver.siteKeys, o.optString("site"))
+                ?: return JSONObject().put("error", "No site that is on is called ${o.optString("site")}.").toString()
+            takeOutAsked.getOrPut(key) { mutableListOf() } += o.optString("product") to o.optInt("count", 1)
+        }
+        if (!addItems) {
+            if (takeOutAsked.isEmpty()) return JSONObject().put("error", "Nothing to do: add_items is false and take_out is empty.").toString()
+            driver.showAllPanes()
+            val outcome = fill(driver, null, emptyList(), takeOutAsked)
+            onFilled()
+            return outcomeJson(outcome, JSONObject().put("status", if (outcome.cancelled) "declined" else "done"), driver).toString()
+        }
         val result = lastResult ?: return JSONObject().put("error", "Nothing is shown yet: call show_results first.").toString()
         // Only the sites asked for, as when trying one again after the shopper logged in there.
         val only = siteNames.mapNotNull { siteKey(driver, driver.siteKeys, it) }.toSet()
@@ -1051,7 +1076,8 @@ class ShoppingSession(
             return JSONObject().put("error", "None of ${siteNames.joinToString()} is on.").toString()
         }
         val before = lastComparison
-        if (auto != null && only.isEmpty()) {
+        var outcome = FillOutcome()
+        if (auto != null && only.isEmpty() && takeOutAsked.isEmpty()) {
             autoFill(driver, auto, result)
         } else {
             val waiting = CompletableDeferred<FillChoice?>()
@@ -1073,7 +1099,11 @@ class ShoppingSession(
             }
             driver.showAllPanes()
             if (choice.emptyFirst) clearCarts(driver, choice.sites, "Emptied the carts first:") { planned(result, it) }
-            fill(driver, result, choice.sites)
+            outcome = fill(driver, result, choice.sites, takeOutAsked)
+            if (outcome.cancelled) {
+                return outcomeJson(outcome, JSONObject().put("status", "declined"), driver)
+                    .put("note", "The shopper said no to the changes, so every cart is as it was.").toString()
+            }
             // Filling some sites again keeps the other sites' bills for the same prices.
             val now = lastComparison
             if (before != null && now != null && now !== before && before.result === result) {
@@ -1082,9 +1112,20 @@ class ShoppingSession(
             }
         }
         onFilled()
-        val carts = lastComparison ?: return JSONObject().put("status", "failed").put("note", "No bill could be read.").toString()
-        return JSONObject().put("status", "filled")
+        val carts = lastComparison ?: return outcomeJson(outcome, JSONObject().put("status", "failed").put("note", "No bill could be read."), driver).toString()
+        return outcomeJson(outcome, JSONObject().put("status", "filled"), driver)
             .put("carts", AgentState.carts(carts, list, takenOut, driver::siteName)).toString()
+    }
+
+    /** What apply_plan did besides the bills: lines taken out, the shopper's own lines kept for items, lines not found. */
+    private fun outcomeJson(outcome: FillOutcome, out: JSONObject, driver: PaneDriver): JSONObject {
+        if (outcome.takenOut.isNotEmpty()) out.put("taken_out", JSONArray(outcome.takenOut))
+        if (outcome.yours.isNotEmpty()) {
+            out.put("kept_shoppers_own", JSONArray(outcome.yours))
+                .put("kept_note", "The shopper already had these items in that cart as another product, so the app added nothing for them; their own product counts in the bill.")
+        }
+        if (outcome.notFound.isNotEmpty()) out.put("take_out_not_in_cart", JSONArray(outcome.notFound))
+        return out
     }
 
     /**
@@ -1260,7 +1301,7 @@ class ShoppingSession(
             val removals = CartSync.removals(owned, result)
             if (removals.isNotEmpty()) takeOutAll(driver, removals)
         }
-        fill(driver, result, sites)
+        fill(driver, result, sites, auto = true)
     }
 
     fun findBestPrices(driver: PaneDriver) {
@@ -1411,39 +1452,161 @@ class ShoppingSession(
         }
     }
 
-    /** Fills the sites' carts at the same time, then adds the card with their bills. */
-    private suspend fun fill(driver: PaneDriver, result: BasketResult, siteKeys: List<String>) = coroutineScope {
+    /** What making the carts match the plan did, beyond the bills, for the agent and the chat. */
+    private class FillOutcome(
+        /** The shopper said no to the changes, or didn't answer: nothing was changed. */
+        val cancelled: Boolean = false,
+        /** Lines taken out, as "Site: product × units". */
+        val takenOut: List<String> = emptyList(),
+        /** Items not added because the shopper's own line in that cart is that item already, as "Site: item (their product)". */
+        val yours: List<String> = emptyList(),
+        /** Lines asked to be taken out that the cart didn't hold. */
+        val notFound: List<String> = emptyList()
+    )
+
+    /**
+     * Makes the sites' carts match [result]'s picks, all at the same time, then adds the card
+     * with their bills. First each cart is read as it is; adding then stops at the packs wanted,
+     * counting what is there, so nothing goes in twice. A line the shopper put in that ChatGPT
+     * says already is a list item stands in for it, unless the shopper wants that item added too.
+     * [takeOutAsked] lines (by site key: product name and units) come out only once the shopper
+     * says yes to each; that question is asked even in [auto] mode, which otherwise asks nothing.
+     */
+    private suspend fun fill(
+        driver: PaneDriver,
+        result: BasketResult?,
+        siteKeys: List<String>,
+        takeOutAsked: Map<String, List<Pair<String, Int>>> = emptyMap(),
+        auto: Boolean = false
+    ): FillOutcome = coroutineScope {
         // Each site works in its own pane, so all of them fill at the same time.
         val show = progressShower(driver, "Filling carts")
         val carts = java.util.Collections.synchronizedList(mutableListOf<SiteCart>())
+        val takenOut = java.util.Collections.synchronizedList(mutableListOf<String>())
         try {
-            val jobs = siteKeys.mapNotNull { site ->
-                val options = result.items.mapNotNull { plan ->
+            // 1. Each cart as it is, before anything is pressed.
+            val plans = (siteKeys + takeOutAsked.keys).distinct().mapNotNull { site ->
+                val options = if (result == null || site !in siteKeys) emptyList() else result.items.mapNotNull { plan ->
                     plan.options.firstOrNull { it.providerKey == site }?.let { plan.item to it }
                 }
-                if (options.isEmpty()) return@mapNotNull null
-                show(site, "waiting")
+                val asked = takeOutAsked[site].orEmpty()
+                if (options.isEmpty() && asked.isEmpty()) return@mapNotNull null
+                show(site, "checking the cart")
                 async {
-                    fillOne(driver, site, options) { step -> show(site, step) }.also {
-                        carts += it
-                        siteActivity[site] = filled(it)
-                    }
+                    val contents = readContents(driver, site, options.map { it.second.offer }.ifEmpty { lastAdded(site) })
+                    CartPlanner.plan(site, options, contents, asked)
                 }
+            }.awaitAll()
+            // 2. What the shopper already has, and their say on it.
+            val (checked, decision) = decide(plans, auto) ?: run {
+                plans.forEach { show(it.providerKey, DONE_STEP) }
+                add { ChatEntry.FromAssistant(it, "Left the carts as they were.") }
+                return@coroutineScope FillOutcome(cancelled = true)
             }
-            jobs.awaitAll()
+            // 3. Each cart changed, all at the same time.
+            checked.map { plan ->
+                async {
+                    val site = plan.providerKey
+                    val name = driver.siteName(site)
+                    val outs = plan.takeOut.filter { (line, _) -> (site to line.name) in decision.takeOut }
+                    if (outs.isNotEmpty()) {
+                        val removed = takeOut(driver, site, outs.map { (line, units) -> CartPlanner.offerOf(line) to units }) { step -> show(site, step) }
+                        if (removed == null) {
+                            takenOut += "$name: couldn't open the cart to take anything out"
+                        } else {
+                            outs.forEach { (line, units) ->
+                                takenOut += "$name: ${line.name} × $units"
+                                // Units the app had put in come out last: the shopper's own go first.
+                                val apps = (units - line.shopperUnits).coerceAtLeast(0)
+                                if (apps > 0) owned = CartSync.afterRemoval(owned, site, line.name, apps)
+                            }
+                        }
+                    }
+                    if (plan.options.isEmpty()) {
+                        show(site, DONE_STEP)
+                        return@async
+                    }
+                    // The shopper's own line stands in for an item, unless they want it added too.
+                    val standIns = plan.lookalikes.filter { (site to it.item.id) !in decision.addAnyway }.distinctBy { it.item.id }
+                    val options = plan.options.filter { (item, _) -> standIns.none { it.item.id == item.id } }
+                    val cart = fillOne(
+                        driver, site, options, { step -> show(site, step) },
+                        // Taking lines out changed the cart: look at it again.
+                        known = if (outs.isEmpty()) plan.present else null,
+                        yours = standIns.map { AddedItem.yours(it.item, it.line) }
+                    )
+                    carts += cart
+                    siteActivity[site] = filled(cart)
+                }
+            }.awaitAll()
             owned = CartSync.afterFill(owned, carts)
             // Same order as the sites were listed, whichever finished first.
             val ordered = siteKeys.mapNotNull { k -> carts.firstOrNull { it.providerKey == k } }
-            val comparison = CartComparison(ordered, result)
-            lastComparison = comparison
-            add { ChatEntry.CartCard(it, comparison) }
+            if (takenOut.isNotEmpty()) add { ChatEntry.FromAssistant(it, "Took out:\n" + takenOut.joinToString("\n")) }
+            if (result != null && ordered.isNotEmpty()) {
+                val comparison = CartComparison(ordered, result)
+                lastComparison = comparison
+                add { ChatEntry.CartCard(it, comparison) }
+            }
+            FillOutcome(
+                takenOut = takenOut.toList(),
+                yours = ordered.flatMap { c -> c.items.filter { it.yours }.map { "${driver.siteName(c.providerKey)}: ${it.item.name} (${it.offer.name})" } },
+                notFound = checked.flatMap { p -> p.notFound.map { "${driver.siteName(p.providerKey)}: $it" } }
+            )
         } catch (e: CancellationException) {
             val done = carts.toList()
             owned = CartSync.afterFill(owned, done)
-            if (done.isNotEmpty()) add { ChatEntry.CartCard(it, CartComparison(done, result)) }
+            if (done.isNotEmpty() && result != null) add { ChatEntry.CartCard(it, CartComparison(done, result)) }
             add { ChatEntry.FromAssistant(it, "Stopped. Items already added stay in those carts.") }
             throw e
         }
+    }
+
+    /**
+     * Has ChatGPT say which of the shopper's own cart lines already are list items, then asks the
+     * shopper about those and about every line to take out. Returns the plans with only the
+     * confirmed lookalikes, and the shopper's answer; null if they said no or didn't answer.
+     * Auto mode adds no lookalike, without asking; taking out lines always asks.
+     */
+    private suspend fun decide(plans: List<SitePlan>, auto: Boolean): Pair<List<SitePlan>, CartDecision>? {
+        val candidates = plans.flatMap { it.lookalikes }
+        val confirmed = if (candidates.isEmpty()) emptyList() else try {
+            val reply = chatGpt.ask(LookalikePrompts.INSTRUCTIONS.trimIndent(), LookalikePrompts.input(candidates))
+            if (debugLog) Log.d(TAG, "lookalikes: ${LookalikePrompts.input(candidates)} -> $reply")
+            LookalikePrompts.parse(reply, candidates)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Without ChatGPT's word nothing is taken for the same item: the fill adds as before.
+            if (debugLog) Log.d(TAG, "lookalike check failed: $e")
+            emptyList()
+        }
+        val checked = plans.map { p -> p.copy(lookalikes = p.lookalikes.filter { it in confirmed }) }
+        val nothingToAsk = checked.none { it.lookalikes.isNotEmpty() || it.takeOut.isNotEmpty() }
+        if (nothingToAsk || (auto && checked.none { it.takeOut.isNotEmpty() })) return checked to CartDecision(emptySet(), emptySet())
+        val waiting = CompletableDeferred<CartDecision?>()
+        cartQuestion = CartQuestion(checked, waiting)
+        val answer = try {
+            withTimeoutOrNull(FILL_WAIT_MS) { waiting.await() }
+        } finally {
+            cartQuestion = null
+        }
+        return answer?.let { checked to it }
+    }
+
+    /**
+     * Before the carts change: shopper lines that already are list items, and lines asked to be
+     * taken out. The chat shows it as a dialog and answers with [answerCartQuestion].
+     */
+    class CartQuestion(val plans: List<SitePlan>, internal val answer: CompletableDeferred<CartDecision?>)
+
+    /** The question before the carts change, while it waits for the shopper; null otherwise. */
+    var cartQuestion by mutableStateOf<CartQuestion?>(null)
+        private set
+
+    /** The shopper's answer to [cartQuestion]; null leaves every cart as it is. */
+    fun answerCartQuestion(decision: CartDecision?) {
+        cartQuestion?.answer?.complete(decision)
     }
 
     /** What a site's pane says after a search there. */
@@ -1692,16 +1855,20 @@ class ShoppingSession(
         driver: PaneDriver,
         site: String,
         options: List<Pair<WantedItem, ItemOption>>,
-        show: (String) -> Unit
+        show: (String) -> Unit,
+        /** Units of each listing the cart page showed just before, if it was read; otherwise it is read here. */
+        known: Map<Offer, Int>? = null,
+        /** Items the shopper's own lines in the cart are already; nothing is added for them. */
+        yours: List<AddedItem> = emptyList()
     ): SiteCart {
         val name = driver.siteName(site)
         show("checking the cart")
         val itemsBefore = driver.cartCount(site)
         // What the cart already holds: a product page or search card may not show it, and
         // adding again would put in a second one (or, on Amazon, one in the Amazon Now cart).
-        val present = inCartNow(driver, site, options.map { it.second.offer })
+        val present = known ?: inCartNow(driver, site, options.map { it.second.offer })
         if (debugLog) Log.d(TAG, "$site cart before the fill: ${present?.values}")
-        val added = mutableListOf<AddedItem>()
+        val added = yours.toMutableList()
         for ((i, pair) in options.withIndex()) {
             val (item, option) = pair
             val have = present?.get(option.offer) ?: 0
@@ -1735,7 +1902,8 @@ class ShoppingSession(
         show(DONE_STEP)
         return SiteCart(
             providerKey = site,
-            items = added,
+            // In the list's order, the shopper's own lines among the rest.
+            items = added.sortedBy { a -> list.indexOfFirst { it.id == a.item.id }.let { if (it < 0) Int.MAX_VALUE else it } },
             bill = bill,
             itemsBefore = before,
             problem = cartProblem(name, added, bill, emptied)
@@ -2152,8 +2320,9 @@ class ShoppingSession(
      * the lines stop changing. Adds and removes nothing. Keeps what it read in [cartContents].
      * Null if the page didn't load or showed neither lines nor that the cart is empty.
      */
-    private suspend fun readContents(driver: PaneDriver, site: String): CartContents? {
-        if (!openCart(driver, site, lastAdded(site))) return null
+    private suspend fun readContents(driver: PaneDriver, site: String, products: List<Offer> = lastAdded(site)): CartContents? {
+        // The products say which tab of the cart to read (Flipkart Minutes has its own).
+        if (!openCart(driver, site, products)) return null
         var last: List<CartLine>? = null
         var settled: List<CartLine>? = null
         var emptyReads = 0

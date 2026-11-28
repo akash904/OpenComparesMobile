@@ -196,6 +196,7 @@ object AgentState {
                             .put("wanted", a.wanted)
                             .put("in_cart", a.inCart)
                             .put("added_by_app", a.addedByApp)
+                            .put("shoppers_own_product", a.yours)
                             .put("problem", a.problem ?: JSONObject.NULL)
                     )
                 }

@@ -45,7 +45,10 @@ import com.opencompares.android.prices.formatRupees
 import com.opencompares.android.shopping.BasketResult
 import com.opencompares.android.shopping.CartComparison
 import com.opencompares.android.shopping.CartContents
+import com.opencompares.android.shopping.CartDecision
 import com.opencompares.android.shopping.ChargeKind
+import com.opencompares.android.shopping.ShoppingSession
+import com.opencompares.android.shopping.shortName
 import com.opencompares.android.shopping.SiteCart
 
 /**
@@ -109,7 +112,7 @@ fun CartConfirmDialog(
                                 val items = "$n item${if (n == 1) "" else "s"}"
                                 Text(
                                     if (emptyFirst && key in chosen) "Its cart has $items; they'll be taken out first."
-                                    else "Its cart already has $items; they'll be in the bill too.",
+                                    else "Its cart already has $items. They stay, and anything on your list already there isn't added again.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.error
                                 )
@@ -169,6 +172,80 @@ fun CartConfirmDialog(
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+/**
+ * Before the carts change: products the shopper already put in a cart that are list items (the
+ * app adds nothing for them unless ticked), and lines to take out, each ticked for the shopper
+ * to untick. Cancel leaves every cart as it is.
+ */
+@Composable
+fun CartQuestionDialog(
+    question: ShoppingSession.CartQuestion,
+    siteName: (String) -> String,
+    onAnswer: (CartDecision?) -> Unit
+) {
+    val addAnyway = remember { mutableStateListOf<Pair<String, Int>>() }
+    val takeOut = remember {
+        mutableStateListOf<Pair<String, String>>().apply {
+            question.plans.forEach { p -> p.takeOut.forEach { (line, _) -> add(p.providerKey to line.name) } }
+        }
+    }
+    val anyTakeOut = question.plans.any { it.takeOut.isNotEmpty() }
+    AlertDialog(
+        onDismissRequest = { onAnswer(null) },
+        title = { Text(if (anyTakeOut) "Change your carts?" else "Already in your cart") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                question.plans.forEach { plan ->
+                    val site = plan.providerKey
+                    val name = siteName(site)
+                    plan.lookalikes.distinctBy { it.item.id }.forEach { look ->
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "$name: you have ${look.line.name}" + (if (look.line.count > 1) " × ${look.line.count}" else "") + " for ${look.item.name}.",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        val key = site to look.item.id
+                        Row(
+                            Modifier.fillMaxWidth().clickable { if (key in addAnyway) addAnyway.remove(key) else addAnyway.add(key) },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(checked = key in addAnyway, onCheckedChange = { if (it) addAnyway.add(key) else addAnyway.remove(key) })
+                            Text(
+                                "Add ${shortName(look.option.offer.name, 50)} too (${formatRupees(look.option.cost)})",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    if (plan.takeOut.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text("Take out of $name", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        plan.takeOut.forEach { (line, units) ->
+                            val key = site to line.name
+                            Row(
+                                Modifier.fillMaxWidth().clickable { if (key in takeOut) takeOut.remove(key) else takeOut.add(key) },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(checked = key in takeOut, onCheckedChange = { if (it) takeOut.add(key) else takeOut.remove(key) })
+                                Column(Modifier.weight(1f)) {
+                                    Text(line.name + if (units > 1) " × $units" else "", style = MaterialTheme.typography.bodyMedium)
+                                    Hint(if (line.appUnits == 0) "You added this" else if (line.shopperUnits == 0) "The app added this" else "Part added by you")
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Hint("Nothing else in your carts is touched, and nothing is ordered.")
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onAnswer(CartDecision(addAnyway.toSet(), takeOut.toSet())) }) { Text("Continue") }
+        },
+        dismissButton = { TextButton(onClick = { onAnswer(null) }) { Text("Leave carts as they are") } }
     )
 }
 
@@ -390,6 +467,9 @@ private fun SiteBill(
     }
     cart.items.filter { it.problem != null }.forEach {
         Text("${it.item.name}: ${it.problem}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+    }
+    cart.items.filter { it.yours }.forEach {
+        Hint("${it.item.name}: your ${shortName(it.offer.name, 50)} in the cart counts for it, so nothing was added.")
     }
     cart.problem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
     // A fill while the app was out of sight often adds the items but can't read them back.

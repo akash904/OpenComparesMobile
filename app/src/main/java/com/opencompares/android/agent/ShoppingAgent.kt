@@ -120,16 +120,20 @@ object ShoppingAgent {
           again. Never call a site cheapest on a bill that isn't comparable.
         - When carts.for_current_list is true the carts are filled for this list already: don't ask to fill them
           again unless the list or the picks changed since, or the shopper asks.
-        - Use fill_carts when they ask to add to cart, fill carts, or see real totals or delivery fees. The app asks
-          the shopper which sites and waits for them, then returns each site's bill; answer from those bills. Give
-          sites to fill only those, as when trying one site again after the shopper logged in there.
+        - Use apply_plan when they ask to add to cart, fill carts, or see real totals or delivery fees. The app asks
+          the shopper which sites and waits for them, reads each cart first, adds only what's missing (never twice),
+          then returns each site's bill; answer from those bills. Give sites to fill only those, as when trying one
+          site again after the shopper logged in there. If kept_shoppers_own comes back, say that their own product
+          in that cart counts for the item and nothing was added for it.
+        - When the shopper asks to move items from one site's cart to another or to take items out, pass those cart
+          lines (names from cart_contents) in take_out; the app asks them to confirm each line before taking it out.
+          Use add_items false when nothing is to be added.
         - read_cart reads a site's cart as it is now, whoever filled it, line by line with its bill, without adding
           anything, and shows it to the shopper: use it when asked what is in a cart, when the shopper changed a cart
           on the site itself, or when a bill may have changed since it was read. cart_contents in the state is what
           each cart held when last read, with read_minutes_ago.
-        - Items the shopper put in a cart themselves (added_by_shopper) are theirs: never plan to take them out or
-          empty that cart without asking, and don't fill that site's cart with the same items again, which would add
-          them twice.
+        - Items the shopper put in a cart themselves (added_by_shopper) are theirs: never take them out or empty that
+          cart unless the shopper asked. apply_plan already keeps them and won't add the same item twice.
         - When a site needs the shopper (a login page, an address, "may want you to log in"), use
           open_site_for_login; the app opens that site for them. Tell them to come back to the chat when done.
         - Use open_cart when they want to order or see a cart, and set_sites when they ask to use, add or drop sites.
@@ -184,8 +188,18 @@ object ShoppingAgent {
 
     val siteParams = schema("site" to string("The site's name"))
 
-    val fillCartsParams = schema(
-        "sites" to strings("Only these sites' carts, by name; empty for every site with picks")
+    val applyPlanParams = schema(
+        "add_items" to JSONObject().put("type", "boolean")
+            .put("description", "True to put the prices card's picks in the carts; false only to take lines out"),
+        "sites" to strings("Only these sites' carts get the picks, by name; empty for every site with picks"),
+        "take_out" to JSONObject().put("type", "array").put(
+            "items",
+            schema(
+                "site" to string("The site's name"),
+                "product" to string("The product as the cart shows it, from cart_contents"),
+                "count" to JSONObject().put("type", "integer").put("description", "How many units to take out")
+            )
+        ).put("description", "Cart lines to take out, only when the shopper asked; the app asks them to confirm each. Usually empty")
     )
 
     val showResultsParams: JSONObject = run {

@@ -218,6 +218,15 @@ fun ShoppingChat(
         )
     }
 
+    // Before the carts change: what the shopper already has, and lines to take out.
+    session.cartQuestion?.let { question ->
+        CartQuestionDialog(
+            question = question,
+            siteName = siteName,
+            onAnswer = { session.answerCartQuestion(it) }
+        )
+    }
+
     LaunchedEffect(session.entries.size, work) {
         val count = listState.layoutInfo.totalItemsCount
         if (count > 0) listState.animateScrollToItem(count - 1)

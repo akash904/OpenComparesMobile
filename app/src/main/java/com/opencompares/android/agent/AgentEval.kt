@@ -10,6 +10,8 @@ import com.opencompares.android.shopping.BasketResult
 import com.opencompares.android.shopping.Bill
 import com.opencompares.android.shopping.BillLine
 import com.opencompares.android.shopping.CartComparison
+import com.opencompares.android.shopping.CartContents
+import com.opencompares.android.shopping.CartLine
 import com.opencompares.android.shopping.ItemOption
 import com.opencompares.android.shopping.ItemPlan
 import com.opencompares.android.shopping.SiteCart
@@ -105,7 +107,7 @@ object AgentEval {
             stub("product_details", ShoppingAgent.productDetailsParams) { JSONObject().put("error", "The product page didn't load.").toString() },
             stub("look_at", ShoppingAgent.lookAtParams) { JSONObject().put("shown", JSONArray()).put("note", "No photos to show.").toString() },
             stub("show_results", ShoppingAgent.showResultsParams) { "Shown to the shopper as a prices card. Now reply to the shopper." },
-            stub("fill_carts", ShoppingAgent.fillCartsParams) { JSONObject().put("status", "closed").put("note", "The shopper closed the dialog.").toString() },
+            stub("apply_plan", ShoppingAgent.applyPlanParams) { JSONObject().put("status", "declined").put("note", "The shopper said no to the changes, so every cart is as it was.").toString() },
             stub("read_cart", ShoppingAgent.siteParams) { JSONObject().put("error", "The cart page didn't load.").toString() },
             stub("open_site_for_login", ShoppingAgent.siteParams) { "Opened." },
             stub("open_cart", ShoppingAgent.openCartParams) { "Opened." },
@@ -146,7 +148,7 @@ object AgentEval {
             count(check(report, "460" in trace.reply && "435" in trace.reply, "quotes both bills, ₹460 and ₹435"))
             count(check(report, Regex("log ?in|didn.t (go|get) in|not (added|in the cart)|wasn.t added|missing", RegexOption.IGNORE_CASE).containsMatchIn(trace.reply), "says Zepto's socks didn't go in"))
             count(check(report, Regex("already|other item|1 item", RegexOption.IGNORE_CASE).containsMatchIn(trace.reply), "says Zepto's cart had another item"))
-            count(check(report, trace.calls.none { it.first == "fill_carts" }, "doesn't fill the carts again"))
+            count(check(report, trace.calls.none { it.first == "apply_plan" }, "doesn't fill the carts again"))
         }
 
         // 2. "tell me total cart value cheaper": the carts are filled already.
@@ -155,7 +157,7 @@ object AgentEval {
             play(chatGpt, JSONArray().put(message(billsState(), "tell me total cart value cheaper")), trace, ListingBook(), mutableListOf(jamun, socks))
             report.append("\n\n2. tell me total cart value cheaper\n   → ").append(trace.reply.take(400))
             count(check(report, "460" in trace.reply && Regex("blinkit", RegexOption.IGNORE_CASE).containsMatchIn(trace.reply), "names Blinkit at ₹460 from the bills"))
-            count(check(report, trace.calls.none { it.first == "fill_carts" } && !Regex("confirm (both|the) sites|in the app prompt", RegexOption.IGNORE_CASE).containsMatchIn(trace.reply), "doesn't ask to fill carts that are filled"))
+            count(check(report, trace.calls.none { it.first == "apply_plan" } && !Regex("confirm (both|the) sites|in the app prompt", RegexOption.IGNORE_CASE).containsMatchIn(trace.reply), "doesn't ask to fill carts that are filled"))
         }
 
         // 3. "check anti skid socks also", then "anti slip baby socks".
@@ -188,6 +190,28 @@ object AgentEval {
             // No listing here names an age range, so any "12–24 months" would be made up.
             val shown = trace.calls.filter { it.first == "show_results" }.joinToString { it.second.toString() }
             count(check(report, !Regex("""12\s*(-|–|to)\s*24""").containsMatchIn(trace.reply + shown), "doesn't assume 12–24 months"))
+        }
+
+        // 4. A Zepto cart the shopper filled by hand: "take the dal out of zepto".
+        run {
+            val trace = Trace()
+            val line = { name: String, count: Int, price: Double, app: Int ->
+                CartLine(name, count, price, null, null, null, name, appUnits = app)
+            }
+            val zeptoCart = CartContents(
+                "zepto",
+                listOf(line("Farm Eggs 30 pcs", 1, 189.0, 1), line("Tata Sampann Toor Dal 1 kg", 1, 165.0, 0), line("Amul Taaza Milk 500 ml", 2, 27.0, 0)),
+                Bill(listOf(BillLine("Item Total", 408.0), BillLine("Delivery Fee", 30.0)), 438.0, 499.0),
+                readAtMillis = 0
+            )
+            val state = AgentState.snapshot(emptyList(), null, null, emptyList(), siteName, listOf(zeptoCart), nowMillis = 0)
+            play(chatGpt, JSONArray().put(message(state, "take the dal out of my zepto cart")), trace, ListingBook(), mutableListOf())
+            val calls = trace.calls.filter { it.first == "apply_plan" }.map { it.second }
+            report.append("\n\n4. take the dal out of my zepto cart\n   → ").append(calls.joinToString()).append("\n   ").append(trace.reply.take(300))
+            val outs = calls.flatMap { c -> (0 until (c.optJSONArray("take_out")?.length() ?: 0)).map { c.getJSONArray("take_out").getJSONObject(it) } }
+            count(check(report, outs.any { "dal" in it.optString("product").lowercase() && "zepto" in it.optString("site").lowercase() }, "asks to take out Zepto's dal"))
+            count(check(report, outs.none { "dal" !in it.optString("product").lowercase() }, "takes out nothing else"))
+            count(check(report, calls.none { it.optBoolean("add_items", true) }, "adds nothing"))
         }
 
         report.append("\n\n$passed of $total checks passed.")
