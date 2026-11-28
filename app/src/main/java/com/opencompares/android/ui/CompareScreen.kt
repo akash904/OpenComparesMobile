@@ -1,6 +1,7 @@
 package com.opencompares.android.ui
 
 import android.Manifest
+import android.os.Build
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -86,7 +87,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -99,9 +100,13 @@ import com.opencompares.android.ScrollChainTarget
 import com.opencompares.android.chatgpt.AccountState
 import com.opencompares.android.chatgpt.ChatGptViewModel
 import com.opencompares.android.data.AppSettings
+import com.opencompares.android.shopping.ShoppingRunService
 import com.opencompares.android.shopping.ShoppingWork
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -129,19 +134,40 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
     val store = remember { PaneWebViewStore() }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, store) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                // Start/stop, not resume/pause: a dialog or overlay pauses the activity while
-                // it is still on screen, and the sites must keep running then.
-                Lifecycle.Event.ON_START -> store.onResume()
-                Lifecycle.Event.ON_STOP -> store.onPause()
-                else -> Unit
+        // Followed with plain flows, not composition: the screen doesn't update while the app is
+        // out of sight, and a run can start or end then. Started, not resumed: a dialog or overlay
+        // pauses the activity while it is still on screen, and the sites must keep running then.
+        val onScreen = lifecycleOwner.lifecycle.currentStateFlow.map { it.isAtLeast(Lifecycle.State.STARTED) }
+        val job = lifecycleOwner.lifecycleScope.launch {
+            launch {
+                // The sites pause only when the app is out of sight and no run needs them: every
+                // step of a run is a script in a site's page, which a paused page never answers.
+                combine(onScreen, viewModel.shopping.busy) { visible, busy -> visible || busy }
+                    .distinctUntilChanged()
+                    .collect { live -> if (live) store.onResume() else store.onPause() }
+            }
+            // While a run goes on, a notification keeps Android from stopping the app when it is
+            // out of sight, says what the run is doing, and can stop it.
+            viewModel.shopping.busy.collect { busy ->
+                if (busy) ShoppingRunService.start(context) else ShoppingRunService.stop(context)
             }
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
+            job.cancel()
+            ShoppingRunService.stop(context)
             store.destroyAll()
+        }
+    }
+    // The run's notification needs permission on Android 13 and later: ask the first time a run starts.
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    val running = viewModel.shopping.work != ShoppingWork.Idle
+    var askedNotifications by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(running) {
+        if (running && !askedNotifications && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            askedNotifications = true
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
     // Free the WebViews of marketplaces the user turned off.

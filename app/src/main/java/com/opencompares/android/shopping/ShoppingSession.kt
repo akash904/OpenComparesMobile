@@ -28,6 +28,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -72,6 +75,19 @@ sealed interface ChatEntry {
 
     /** Carts the app filled, with each site's real bill. */
     data class CartCard(override val id: Long, val comparison: CartComparison) : ChatEntry
+}
+
+/** What the app is busy with, in words; [withSteps] adds each site's step on its own line. */
+fun ShoppingWork.describe(withSteps: Boolean = true): String = when (this) {
+    ShoppingWork.Thinking -> "Reading your list…"
+    is ShoppingWork.Searching -> "Searching every site for $itemName ($number of $total)…"
+    ShoppingWork.Matching -> "ChatGPT is matching products across sites…"
+    is ShoppingWork.Carting -> if (siteName.isEmpty()) {
+        "$title ($number of $total done)" + if (withSteps) "\n$step" else ""
+    } else {
+        "$siteName: $step" + if (number > 0) " ($number of $total)…" else "…"
+    }
+    ShoppingWork.Idle -> ""
 }
 
 /** What the app is doing in one site's pane, shown on the pane while a run works there. */
@@ -152,7 +168,17 @@ class ShoppingSession(
             currentWork = value
             // The panes' captions belong to the run that just ended.
             if (value == ShoppingWork.Idle) siteActivity.clear()
+            busyNow.value = value != ShoppingWork.Idle
+            ShoppingRunService.status.value = value.describe()
         }
+
+    private val busyNow = MutableStateFlow(false)
+
+    /**
+     * True while a run works in the sites, as a plain flow: it is followed while the app is out
+     * of sight, when the screen itself doesn't update.
+     */
+    val busy: StateFlow<Boolean> = busyNow.asStateFlow()
 
     /** Each site's step in the current run, by site key, for its pane. */
     val siteActivity = mutableStateMapOf<String, SiteActivity>()

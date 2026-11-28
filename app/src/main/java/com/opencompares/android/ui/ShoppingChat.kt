@@ -82,6 +82,7 @@ import com.opencompares.android.shopping.ShoppingSession
 import com.opencompares.android.shopping.ShoppingWork
 import com.opencompares.android.shopping.SiteActivity
 import com.opencompares.android.shopping.WantedItem
+import com.opencompares.android.shopping.describe
 
 /**
  * The landing screen: a chat that asks what the shopper wants, then finds where to buy it.
@@ -582,17 +583,7 @@ private fun chooseMessage(plan: ItemPlan, option: ItemOption, similar: Boolean, 
  */
 @Composable
 private fun WorkRow(work: ShoppingWork, onStop: () -> Unit, compact: Boolean = false, onWatch: (() -> Unit)? = null) {
-    val text = when (work) {
-        ShoppingWork.Thinking -> "Reading your list…"
-        is ShoppingWork.Searching -> "Searching every site for ${work.itemName} (${work.number} of ${work.total})…"
-        ShoppingWork.Matching -> "ChatGPT is matching products across sites…"
-        is ShoppingWork.Carting -> if (work.siteName.isEmpty()) {
-            "${work.title} (${work.number} of ${work.total} done)" + if (compact) "" else "\n${work.step}"
-        } else {
-            "${work.siteName}: ${work.step}" + if (work.number > 0) " (${work.number} of ${work.total})…" else "…"
-        }
-        ShoppingWork.Idle -> ""
-    }
+    val text = work.describe(withSteps = !compact)
     Row(verticalAlignment = Alignment.CenterVertically) {
         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
         Spacer(Modifier.width(10.dp))

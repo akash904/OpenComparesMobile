@@ -6,6 +6,10 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Keeps the app awake for the few minutes of ChatGPT sign-in in the browser. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- Keeps a shopping run (searching the sites, filling carts) going with the app out of sight. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- The run's notification: what it is doing, and a Stop button. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <application
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
@@ -50,6 +54,11 @@
             android:name=".chatgpt.SignInKeepAliveService"
             android:exported="false"
             android:foregroundServiceType="shortService" />
+
+        <service
+            android:name=".shopping.ShoppingRunService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 
 </manifest>

@@ -97,18 +97,27 @@ class PaneWebViewStore {
         views.remove(key)
     }
 
-    /** The app went out of sight. */
+    private var paused = false
+
+    /**
+     * The app is out of sight and nothing is running in the sites: pause them. A shopping run
+     * keeps them going, since every step runs a script in a site's page.
+     */
     fun onPause() {
+        if (paused) return
+        paused = true
         views.values.forEach { it.onPause() }
         // Pauses JavaScript timers for every WebView in the app, saving battery in the background.
         views.values.firstOrNull()?.pauseTimers()
     }
 
     /**
-     * The app is visible again. Timers are always resumed, even without a matching pause:
-     * paused timers freeze every site, which then never finishes loading or opening popups.
+     * The app is visible again, or a run needs the sites. Timers are always resumed, even
+     * without a matching pause: paused timers freeze every site, which then never finishes
+     * loading or opening popups.
      */
     fun onResume() {
+        paused = false
         views.values.firstOrNull()?.resumeTimers()
         views.values.forEach { it.onResume() }
     }

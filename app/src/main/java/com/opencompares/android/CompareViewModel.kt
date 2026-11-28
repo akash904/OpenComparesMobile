@@ -29,6 +29,7 @@ import com.opencompares.android.prices.PriceReader
 import com.opencompares.android.shopping.AutoRun
 import com.opencompares.android.shopping.PaneDriver
 import com.opencompares.android.shopping.BasketResult
+import com.opencompares.android.shopping.ShoppingRunService
 import com.opencompares.android.shopping.ShoppingSession
 import com.opencompares.android.shopping.CartComparison
 import com.opencompares.android.shopping.SiteCart
@@ -493,6 +494,8 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
     }
 
     init {
+        // The run notification's Stop button.
+        viewModelScope.launch { ShoppingRunService.stops.collect { shopping.stop() } }
         viewModelScope.launch {
             repository.settings.collect { loaded ->
                 settings = loaded
