@@ -230,8 +230,12 @@ class ShoppingSession(
     /** Listings the agent has seen in this chat, by id. */
     private val book = ListingBook()
 
-    /** Product pages the agent has read in this chat, by listing id. */
-    private val details = HashMap<String, String>()
+    /** Product pages read in this chat, by the agent or for the product view, by product link. */
+    val productPages = mutableStateMapOf<String, ProductDetails>()
+
+    /** The product link being read for the product view, if any. */
+    var readingPage by mutableStateOf<String?>(null)
+        private set
 
     /** The agent's whole conversation, tool calls and results included (nothing is stored at OpenAI). */
     private var agentInput = JSONArray()
@@ -431,41 +435,77 @@ class ShoppingSession(
         return ShoppingAgent.listings(driver.siteName(key), query, page, key, book)
     }
 
-    /** product_details: the listing's product page, read once per listing in a chat. */
+    /** product_details: the listing's product page, read once per product in a chat. */
     private suspend fun agentDetails(driver: PaneDriver, args: JSONObject): String {
         val listing = book[args.optString("id")] ?: return JSONObject().put("error", "No listing has that id.").toString()
-        details[listing.id]?.let { return it }
-        val link = listing.offer.link ?: return JSONObject().put("error", "This listing has no product page.").toString()
-        val read = lockOf(listing.site).withLock {
-            siteActivity[listing.site] = SiteActivity("Reading ${listing.offer.name.take(30)}", SiteActivity.State.Working)
-            val loadsBefore = driver.loads(listing.site)
-            driver.navigate(listing.site, link)
-            withTimeoutOrNull(PAGE_LOAD_TIMEOUT_MS) { snapshotFlow { driver.loads(listing.site) }.first { it > loadsBefore } }
-            var found: JSONObject? = null
-            for (attempt in 0 until DETAILS_READS) {
-                delay(READ_INTERVAL_MS)
-                val view = driver.view(listing.site) ?: break
-                val raw = runPageScript(view, scripts.load(DETAILS_SCRIPT)) ?: continue
-                val json = runCatching { JSONObject(raw) }.getOrNull() ?: continue
-                found = json
-                if (json.optBoolean("found") && json.optString("text").length > MIN_DETAILS_TEXT) break
-            }
-            siteActivity[listing.site] = SiteActivity("Read", SiteActivity.State.Done)
-            found
-        }
+        if (listing.offer.link == null) return JSONObject().put("error", "This listing has no product page.").toString()
+        val read = readProductPage(driver, listing.site, listing.offer)
         val out = JSONObject()
             .put("id", listing.id)
             .put("site", driver.siteName(listing.site))
             .put("listing", ShoppingAgent.line(listing.id, listing.offer))
-        if (read == null || !read.optBoolean("found")) {
+        if (read == null) {
             out.put("error", "The product page didn't load.")
         } else {
-            out.put("title", read.optString("title"))
-                .put("rating", read.opt("rating") ?: JSONObject.NULL)
-                .put("ratings", read.opt("ratings") ?: JSONObject.NULL)
-                .put("page", read.optString("text"))
+            out.put("title", read.title)
+                .put("rating", read.rating ?: JSONObject.NULL)
+                .put("ratings", read.ratings ?: JSONObject.NULL)
+                .put("page", read.text)
         }
-        return out.toString().also { if (read != null && read.optBoolean("found")) details[listing.id] = it }
+        return out.toString()
+    }
+
+    /**
+     * Opens [offer]'s product page in [site]'s pane and reads it, giving the page a few seconds
+     * to draw. Each product is read once in a chat, by the agent or for the product view.
+     */
+    private suspend fun readProductPage(driver: PaneDriver, site: String, offer: Offer): ProductDetails? {
+        val link = offer.link ?: return null
+        productPages[link]?.let { return it }
+        val read = lockOf(site).withLock {
+            siteActivity[site] = SiteActivity("Reading ${offer.name.take(30)}", SiteActivity.State.Working)
+            val loadsBefore = driver.loads(site)
+            driver.navigate(site, link)
+            withTimeoutOrNull(PAGE_LOAD_TIMEOUT_MS) { snapshotFlow { driver.loads(site) }.first { it > loadsBefore } }
+            var found: ProductDetails? = null
+            for (attempt in 0 until DETAILS_READS) {
+                delay(READ_INTERVAL_MS)
+                val view = driver.view(site) ?: break
+                val raw = runPageScript(view, scripts.load(DETAILS_SCRIPT)) ?: continue
+                val json = runCatching { JSONObject(raw) }.getOrNull() ?: continue
+                found = ProductDetails.parse(json) ?: continue
+                if (found.text.length > MIN_DETAILS_TEXT) break
+            }
+            siteActivity[site] = SiteActivity("Read", SiteActivity.State.Done)
+            found
+        }
+        if (read != null) productPages[link] = read
+        return read
+    }
+
+    /**
+     * The product view's "Read the product page": reads [offer]'s page in [site]'s pane, when
+     * nothing else is running there, and keeps it in [productPages].
+     */
+    fun readPage(driver: PaneDriver, site: String, offer: Offer) {
+        val link = offer.link ?: return
+        if (work != ShoppingWork.Idle || link in productPages) return
+        job = scope.launch {
+            readingPage = link
+            work = ShoppingWork.Acting("Reading ${offer.name.take(40)} on ${driver.siteName(site)}…")
+            try {
+                if (readProductPage(driver, site, offer) == null) {
+                    add { ChatEntry.FromAssistant(it, "${driver.siteName(site)}'s product page didn't load. Open it on the site instead.", isError = true) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                fail(e)
+            } finally {
+                readingPage = null
+                work = ShoppingWork.Idle
+            }
+        }
     }
 
     /** show_results: the agent's picks as the prices card; returns what was shown, and a summary for the agent. */
@@ -746,7 +786,7 @@ class ShoppingSession(
         nextItemId = 1
         owned = emptyList()
         book.clear()
-        details.clear()
+        productPages.clear()
         agentInput = JSONArray()
         work = ShoppingWork.Idle
         add { ChatEntry.FromAssistant(it, GREETING) }

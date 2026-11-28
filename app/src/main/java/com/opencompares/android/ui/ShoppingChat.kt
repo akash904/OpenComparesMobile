@@ -67,6 +67,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.opencompares.android.prices.Offer
 import com.opencompares.android.prices.formatRupees
 import com.opencompares.android.shopping.BasketResult
 import com.opencompares.android.shopping.CartComparison
@@ -96,6 +97,8 @@ fun ShoppingChat(
     onSignIn: () -> Unit,
     onFindPrices: () -> Unit,
     onOpenOffer: (providerKey: String, url: String) -> Unit,
+    /** Reads a product's page for the product view. */
+    onReadPage: (providerKey: String, offer: Offer) -> Unit,
     /** Fills these sites' carts with the result, emptying them first if asked. */
     onFillCarts: (BasketResult, List<String>, emptyFirst: Boolean) -> Unit,
     onOpenCart: (String) -> Unit,
@@ -134,6 +137,35 @@ fun ShoppingChat(
         ?.takeIf { r -> session.list.isNotEmpty() && r.items.map { it.item } == session.list && r.sites.any { it.found.isNotEmpty() } }
     // The result whose carts the shopper is about to fill, while the confirm dialog is open.
     var confirming by remember { mutableStateOf<BasketResult?>(null) }
+    // The product opened from a prices card, if any.
+    var viewing by remember { mutableStateOf<Viewing?>(null) }
+    viewing?.let { v ->
+        val idle = work == ShoppingWork.Idle
+        val link = v.option.offer.link
+        ProductView(
+            option = v.option,
+            siteName = siteName(v.option.providerKey),
+            itemName = v.plan.item.name,
+            details = link?.let { session.productPages[it] },
+            reading = link != null && session.readingPage == link,
+            onRead = if (idle && link != null) { { onReadPage(v.option.providerKey, v.option.offer) } } else null,
+            onOpenOnSite = if (idle && link != null) {
+                {
+                    viewing = null
+                    onOpenOffer(v.option.providerKey, link)
+                }
+            } else null,
+            chooseLabel = if (v.similar) "Use instead" else "Choose",
+            // Choosing is a message, only for the newest prices, and not while the app works.
+            onChoose = if (v.entryId == lastResultId && idle && signedIn) {
+                {
+                    viewing = null
+                    onSend(chooseMessage(v.plan, v.option, v.similar, siteName))
+                }
+            } else null,
+            onDismiss = { viewing = null }
+        )
+    }
     // The assistant was asked to open a cart: show it, as the cart card's button does.
     LaunchedEffect(session.openCartRequest) {
         session.openCartRequest?.let { key ->
@@ -237,7 +269,7 @@ fun ShoppingChat(
                         is ChatEntry.ResultCard -> ResultCard(
                             entry = entry,
                             siteName = siteName,
-                            onOpenOffer = onOpenOffer,
+                            onView = { plan, option, similar -> viewing = Viewing(entry.id, plan, option, similar) },
                             // Choosing a product is a message to the assistant, so the chat shows what was asked.
                             onChoose = if (entry.id == lastResultId && work == ShoppingWork.Idle && signedIn) {
                                 { plan, option, similar -> onSend(chooseMessage(plan, option, similar, siteName)) }
@@ -609,7 +641,8 @@ private fun WorkRow(work: ShoppingWork, onStop: () -> Unit, compact: Boolean = f
 private fun ResultCard(
     entry: ChatEntry.ResultCard,
     siteName: (String) -> String,
-    onOpenOffer: (String, String) -> Unit,
+    /** Opens a product in the product view. */
+    onView: (ItemPlan, ItemOption, similar: Boolean) -> Unit,
     /** Chooses a product for an item; null on older prices, or while busy. */
     onChoose: ((ItemPlan, ItemOption, similar: Boolean) -> Unit)?,
     onCheckTotals: (() -> Unit)?
@@ -649,7 +682,7 @@ private fun ResultCard(
             Spacer(Modifier.height(10.dp))
             HorizontalDivider()
             Spacer(Modifier.height(6.dp))
-            ItemRows(plan, result, siteName, onOpenOffer, onChoose)
+            ItemRows(plan, result, siteName, onView, onChoose)
         }
     }
 }
@@ -711,7 +744,7 @@ private fun ItemRows(
     plan: ItemPlan,
     result: BasketResult,
     siteName: (String) -> String,
-    onOpenOffer: (String, String) -> Unit,
+    onView: (ItemPlan, ItemOption, similar: Boolean) -> Unit,
     onChoose: ((ItemPlan, ItemOption, similar: Boolean) -> Unit)?
 ) {
     // Choosing between sites' listings only makes sense when there is more than one.
@@ -724,7 +757,7 @@ private fun ItemRows(
     }
     plan.options.forEach { option ->
         OptionRow(
-            option, isCheapest = plan.hasClearCheapest && option == plan.cheapest, siteName(option.providerKey), onOpenOffer,
+            option, isCheapest = plan.hasClearCheapest && option == plan.cheapest, siteName(option.providerKey), { onView(plan, option, false) },
             chooseLabel = "Choose", onChoose = choose?.let { { it(plan, option, false) } }
         )
     }
@@ -743,7 +776,7 @@ private fun ItemRows(
         Text("Also good:", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 4.dp))
         plan.alternatives.forEach { option ->
             OptionRow(
-                option, isCheapest = false, siteName(option.providerKey), onOpenOffer,
+                option, isCheapest = false, siteName(option.providerKey), { onView(plan, option, false) },
                 chooseLabel = "Choose", onChoose = onChoose?.let { { it(plan, option, false) } }
             )
         }
@@ -757,7 +790,7 @@ private fun ItemRows(
         )
         plan.similar.forEach { option ->
             OptionRow(
-                option, isCheapest = false, siteName(option.providerKey), onOpenOffer,
+                option, isCheapest = false, siteName(option.providerKey), { onView(plan, option, true) },
                 chooseLabel = "Use instead", onChoose = onChoose?.let { { it(plan, option, true) } }
             )
         }
@@ -766,21 +799,23 @@ private fun ItemRows(
     plan.note?.let { Hint(it) }
 }
 
-/** One site's listing: photo, site, name and size, price, and a button to choose it. Tapping opens it on the site. */
+/** A product opened from a prices card: which card, which item, and whether it is a similar one. */
+private class Viewing(val entryId: Long, val plan: ItemPlan, val option: ItemOption, val similar: Boolean)
+
+/** One site's listing: photo, site, name and size, price, and a button to choose it. Tapping opens the product view. */
 @Composable
 private fun OptionRow(
     option: ItemOption,
     isCheapest: Boolean,
     siteName: String,
-    onOpenOffer: (String, String) -> Unit,
+    onView: () -> Unit,
     chooseLabel: String = "",
     onChoose: (() -> Unit)? = null
 ) {
-    val link = option.offer.link
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (link != null) Modifier.clickable { onOpenOffer(option.providerKey, link) } else Modifier)
+            .clickable(onClickLabel = "View this product", onClick = onView)
             .padding(vertical = 3.dp),
         verticalAlignment = Alignment.Top
     ) {

@@ -24,6 +24,7 @@ import com.opencompares.android.prices.Comparison
 import com.opencompares.android.prices.ComparisonFormatException
 import com.opencompares.android.prices.ComparisonParser
 import com.opencompares.android.prices.ComparisonPrompts
+import com.opencompares.android.prices.Offer
 import com.opencompares.android.prices.PaneReadResult
 import com.opencompares.android.prices.PriceReader
 import com.opencompares.android.shopping.AutoRun
@@ -487,10 +488,16 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /** Shows a product's page in its own pane. Only web links are followed. */
-    fun openOffer(key: String, url: String) {
+    /** Shows [url] in [key]'s pane; [fullScreen] shows that pane over the whole screen. */
+    fun openOffer(key: String, url: String, fullScreen: Boolean = false) {
         if (!url.startsWith("https://") && !url.startsWith("http://")) return
         updatePane(key) { it.navigate(url) }
-        if (fullScreenPane != null) fullScreenPane = key
+        if (fullScreen || fullScreenPane != null) fullScreenPane = key
+    }
+
+    /** Reads a product's page for the chat's product view. */
+    fun readProductPage(store: PaneWebViewStore, key: String, offer: Offer) {
+        shopping.readPage(paneDriver(store), key, offer)
     }
 
     init {

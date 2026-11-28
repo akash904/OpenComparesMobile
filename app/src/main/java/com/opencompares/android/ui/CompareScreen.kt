@@ -466,10 +466,12 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                     siteName = { key -> viewModel.providers.firstOrNull { it.key == key }?.displayName ?: key },
                     onSignIn = { showChatGpt = true },
                     onFindPrices = { viewModel.findBestPrices(store) },
+                    // From the product view: the product on its site, full screen.
                     onOpenOffer = { key, url ->
-                        viewModel.openOffer(key, url)
+                        viewModel.openOffer(key, url, fullScreen = true)
                         showChat = false
                     },
+                    onReadPage = { key, offer -> viewModel.readProductPage(store, key, offer) },
                     onFillCarts = { result, keys, emptyFirst -> viewModel.fillCarts(store, result, keys, emptyFirst) },
                     onOpenCart = { key ->
                         viewModel.openCart(key)

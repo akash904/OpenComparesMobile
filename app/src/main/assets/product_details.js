@@ -30,6 +30,7 @@
   var rating = null, ratings = null, m;
   if ((m = /(\d(?:\.\d)?) out of 5 stars/i.exec(page))) rating = m[1];
   if ((m = /([\d,.]+K?\+?) (?:global )?ratings/i.exec(page))) ratings = m[1];
+  else if ((m = /out of 5 stars \(([\d,.]+K?\+?)\)/i.exec(page))) ratings = m[1];
   if (!rating && (m = /(\d\.\d) ?★? ?([\d,.]+K?\+?) Ratings/i.exec(page))) { rating = m[1]; ratings = m[2]; }
   if (!rating && (m = /\b(\d\.\d) \| ([\d,.]+K?\+?)\b/.exec(page))) { rating = m[1]; ratings = m[2]; }
 
