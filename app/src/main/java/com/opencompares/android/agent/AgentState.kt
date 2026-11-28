@@ -215,7 +215,8 @@ object AgentState {
             "about",
             "Ways to buy the prices card's items, cheapest first, item prices plus each site's charges estimated from " +
                 "bills it showed lately. charges_known false: no bill from that site yet, so its charges count as 0 and " +
-                "the total is too low. sure false: partly a guess. Only a filled cart's bill is exact."
+                "the total is too low. sure false: partly a guess. Fees change by the hour: fees_fresh false means the " +
+                "bill they come from is over an hour old, so say when it was read. Only a filled cart's bill is exact."
         )
         .put("plans", JSONArray().apply {
             plans.take(MAX_PLANS).forEach { plan ->
@@ -241,7 +242,8 @@ object AgentState {
             .put("sure", f?.sure ?: false)
             .put("free_delivery_above", f?.freeDeliveryAbove?.let { rupees(it) } ?: JSONObject.NULL)
             .put("short_of_free_delivery", f?.shortOfFreeDelivery?.let { rupees(it) } ?: JSONObject.NULL)
-            .put("fees_from_bill_hours_ago", f?.let { (nowMillis - it.fromMillis) / 3_600_000 } ?: JSONObject.NULL)
+            .put("fees_from_bill_minutes_ago", f?.let { (nowMillis - it.fromMillis) / 60_000 } ?: JSONObject.NULL)
+            .put("fees_fresh", f?.fresh ?: false)
     }
 
     private const val MAX_PLANS = 6

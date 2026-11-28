@@ -65,6 +65,31 @@ class FeeBookTest {
     }
 
     @Test
+    fun aBillOverAnHourOldIsNotFresh() {
+        val fees = FeeBook().apply { record(FeeObservation.of("zepto", bill(249.0, "Handling Fee" to 13.0), now - FeeBook.FRESH_MS - 1)!!) }
+        val est = fees.estimate("zepto", 249.0, now)!!
+        assertFalse(est.fresh)
+        assertFalse(est.sure)
+        assertEquals(13.0, est.charges, 0.001)
+        assertEquals(now - FeeBook.FRESH_MS - 1, fees.lastReadAt("zepto", now))
+    }
+
+    @Test
+    fun anOlderBillFromThisTimeOfDayBeatsANewerOneFromAnother() {
+        val hour = 60L * 60 * 1000
+        val day = 24 * hour
+        val fees = FeeBook().apply {
+            // Yesterday at this hour: a ₹35 late-night surge. Six hours ago: none.
+            record(FeeObservation.of("blinkit", bill(244.0, "Handling charge" to 10.0, "Late night fee" to 35.0), now - day)!!)
+            record(FeeObservation.of("blinkit", bill(244.0, "Handling charge" to 10.0), now - 6 * hour)!!)
+        }
+        val est = fees.estimate("blinkit", 244.0, now)!!
+        assertEquals(now - day, est.fromMillis)
+        assertEquals(45.0, est.charges, 0.001)
+        assertFalse(est.fresh)
+    }
+
+    @Test
     fun theBookSurvivesItsFile() {
         val fees = book("blinkit" to bill(244.0, "Delivery charge" to 12.0, freeAbove = 299.0))
         val again = FeeBook.parse(fees.toJson())

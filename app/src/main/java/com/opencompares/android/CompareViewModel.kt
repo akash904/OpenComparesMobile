@@ -385,6 +385,11 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
         shopping.showCart(paneDriver(store), key)
     }
 
+    /** Reads a site's bill again for today's fees, without changing its cart. */
+    fun recheckFees(store: PaneWebViewStore, key: String) {
+        shopping.recheckFees(paneDriver(store), key)
+    }
+
     /** The chat is going out of sight, to the sites: note the carts' badges. */
     fun chatHidden() {
         shopping.cartsAway(knownBadges())

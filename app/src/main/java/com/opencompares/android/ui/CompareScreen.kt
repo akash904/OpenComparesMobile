@@ -578,6 +578,7 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                     onKeepPlan = { comparison -> viewModel.keepPlan(store, comparison) },
                     onCheckCartAgain = { cardId, cart -> viewModel.checkCartAgain(store, cardId, cart) },
                     onShowCart = { key -> viewModel.showCart(store, key) },
+                    onRecheckFees = { key -> viewModel.recheckFees(store, key) },
                     siteKeys = viewModel.visibleProviders.map { it.key },
                     onEmptyCarts = { keys -> emptyChoice = keys },
                     cartCount = { key -> viewModel.siteStatus[key]?.cartCount },

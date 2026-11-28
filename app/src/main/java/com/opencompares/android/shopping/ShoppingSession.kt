@@ -6,6 +6,8 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import android.webkit.WebView
 import androidx.compose.runtime.getValue
+import kotlin.math.abs
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -203,17 +205,74 @@ class ShoppingSession(
     private val fees: FeeBook = runCatching { feeFile?.takeIf { it.exists() }?.readText()?.let { FeeBook.parse(JSONArray(it)) } }
         .getOrNull() ?: FeeBook()
 
+    /** Goes up with every bill noted, so what shows charges draws again. */
+    private var feesVersion by mutableIntStateOf(0)
+
     /** Notes a bill's charges in [fees], and keeps them on the phone. */
     private fun noteFees(site: String, bill: Bill) {
         val obs = FeeObservation.of(site, bill, System.currentTimeMillis()) ?: return
         fees.record(obs)
+        feesVersion++
         val file = feeFile ?: return
         val json = fees.toJson().toString()
         scope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { file.writeText(json) } }
     }
 
     /** What [site] would likely charge on top of items costing [goods], from its recent bills; null if none is known. */
-    fun chargesFor(site: String, goods: Double): FeeEstimate? = fees.estimate(site, goods, System.currentTimeMillis())
+    fun chargesFor(site: String, goods: Double): FeeEstimate? {
+        // Read so a card showing this draws again when a new bill comes in.
+        @Suppress("UNUSED_VARIABLE") val version = feesVersion
+        return fees.estimate(site, goods, System.currentTimeMillis())
+    }
+
+    /**
+     * Reads [site]'s bill again for today's fees: its cart page, adding and removing nothing.
+     * The prices card updates; the chat says what changed. A site's fees show only in a cart
+     * with something in it, so an empty one can't be read.
+     */
+    fun recheckFees(driver: PaneDriver, site: String) {
+        if (work != ShoppingWork.Idle) return
+        job = scope.launch {
+            try {
+                refreshFees(driver, site, quiet = false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                fail(e)
+            } finally {
+                work = ShoppingWork.Idle
+            }
+        }
+    }
+
+    /**
+     * Reads [site]'s cart and bill again, and says in the chat how its fees compare with before.
+     * [quiet]: say nothing unless they changed (the app's own refresh after a search).
+     */
+    private suspend fun refreshFees(driver: PaneDriver, site: String, quiet: Boolean) {
+        val name = driver.siteName(site)
+        val goods = lastResult?.sites?.firstOrNull { it.providerKey == site }?.subtotal ?: 0.0
+        val before = chargesFor(site, goods)
+        work = ShoppingWork.Carting(name, "checking today's fees", 0, 0)
+        driver.showAllPanes()
+        val read = lockOf(site).withLock { readContents(driver, site) }
+        val now = chargesFor(site, goods)
+        val text = when {
+            read == null -> "Couldn't open $name's cart to read its fees.".takeUnless { quiet }
+            read.lines.isEmpty() -> "$name's cart is empty, so its fees can't be read: a site shows them only on a cart with something in it. Add to $name cart shows the real bill.".takeUnless { quiet }
+            read.bill == null -> "Couldn't read $name's bill.".takeUnless { quiet }
+            now == null -> null
+            before == null || abs(now.charges - before.charges) >= 0.5 || now.freeDeliveryAbove != before.freeDeliveryAbove ->
+                "$name's fees now: ${formatRupees(now.charges)} in charges on this order" +
+                    (before?.let { " (was ${formatRupees(it.charges)} going by the bill at ${timeOf(it.fromMillis)})" } ?: "") + "."
+            quiet -> null
+            else -> "$name's fees are the same as before: ${formatRupees(now.charges)} in charges on this order."
+        }
+        text?.let { t -> add { ChatEntry.FromAssistant(it, t) } }
+    }
+
+    private fun timeOf(millis: Long): String =
+        java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(millis))
     val entries = mutableStateListOf<ChatEntry>()
 
     /** Carts whose added items were taken out again, so they aren't taken out twice. */
@@ -700,6 +759,22 @@ class ShoppingSession(
         agentSeen = entries.last().id
         val picked = run.shown
         if (auto != null && picked != null && !run.filled) autoFill(driver, auto, picked)
+        // Filling read the bills afresh already.
+        else if (picked != null && !run.filled) refreshStaleFees(driver, picked)
+    }
+
+    /**
+     * Fees change by the hour: when the prices card leads with a site whose fees come from an
+     * older bill, or from none, and its cart has something in it to show a bill, its bill is read
+     * again now. The card updates, and the chat says so only if the fees changed.
+     */
+    private suspend fun refreshStaleFees(driver: PaneDriver, result: BasketResult) {
+        val site = result.recommended?.providerKey ?: result.bestSingleSite?.providerKey ?: return
+        val goods = result.sites.firstOrNull { it.providerKey == site }?.subtotal ?: return
+        if (chargesFor(site, goods)?.fresh == true) return
+        val inCart = cartContents[site]?.units ?: runCatching { driver.cartCount(site) }.getOrNull() ?: 0
+        if (inCart <= 0) return
+        refreshFees(driver, site, quiet = true)
     }
 
     /** What one agent run has done so far, for its tools. */
@@ -1157,7 +1232,10 @@ class ShoppingSession(
         val pick = result.recommended?.providerKey
         val pickPlan = plans.firstOrNull { !it.split && it.parts.single().providerKey == pick }
         val cheaper = plans.firstOrNull()?.takeIf { pickPlan != null && it !== pickPlan && it.feesKnown && it.total < pickPlan.total - 0.5 }
-        return " With charges from recent bills: $top." +
+        val stale = plans.take(3).flatMap { it.parts }.mapNotNull { p -> p.fees?.takeIf { !it.fresh }?.let { p.providerKey to it.fromMillis } }.distinct()
+        val ageNote = if (stale.isEmpty()) "" else " Fees change by the hour, and these are from older bills: " +
+            stale.joinToString { (site, at) -> "${driver.siteName(site)} at ${timeOf(at)}" } + "; the app reads the headline site's bill again after your reply if its cart has something in it."
+        return " With charges from recent bills: $top." + ageNote +
             if (cheaper != null && pickPlan != null) {
                 " Counting charges, your recommended ${driver.siteName(pick!!)} (about ${formatRupees(pickPlan.total)}) isn't the cheapest: " +
                     "say so in your reply, or call show_results again with the cheaper choice if the gap is worth it."

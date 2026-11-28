@@ -56,10 +56,15 @@ data class FeeEstimate(
     val other: Double,
     /** Free delivery from this much, when the site said so or bills showed where it starts. */
     val freeDeliveryAbove: Double?,
-    /** False when a part had to be guessed: delivery for an amount no bill covered, or a surge fee that comes and goes. */
+    /**
+     * False when a part had to be guessed: delivery for an amount no bill covered, a surge fee
+     * that comes and goes, or a bill too old to go by ([fresh] false).
+     */
     val sure: Boolean,
-    /** When the newest bill it comes from was read. */
-    val fromMillis: Long
+    /** When the bill it goes by was read. */
+    val fromMillis: Long,
+    /** That bill was read within the last [FeeBook.FRESH_MS]: fees change by the hour. */
+    val fresh: Boolean = true
 ) {
     val charges: Double get() = delivery + other
     val total: Double get() = goods + charges
@@ -95,11 +100,29 @@ class FeeBook(observations: List<FeeObservation> = emptyList()) {
     private fun fresh(site: String, nowMillis: Long): List<FeeObservation> =
         seen.filter { it.providerKey == site && nowMillis - it.atMillis <= MAX_AGE_MS }.sortedByDescending { it.atMillis }
 
+    /** When [site]'s newest bill was read, or null if none in the last days. */
+    fun lastReadAt(site: String, nowMillis: Long): Long? = fresh(site, nowMillis).firstOrNull()?.atMillis
+
+    /**
+     * The bill to go by for fees that change by the hour: the newest if it is from the last hour,
+     * else the newest read at about this time of day on an earlier day, else the newest.
+     */
+    private fun basis(obs: List<FeeObservation>, nowMillis: Long): FeeObservation? {
+        val newest = obs.firstOrNull() ?: return null
+        if (nowMillis - newest.atMillis <= FRESH_MS) return newest
+        val hourNow = hourOfDay(nowMillis)
+        return obs.firstOrNull { o ->
+            val d = Math.floorMod(hourOfDay(o.atMillis) - hourNow, 24)
+            d <= SAME_TIME_HOURS || d >= 24 - SAME_TIME_HOURS
+        } ?: newest
+    }
+
     /** What [site] would likely charge on an order whose items come to [goods]; null if no recent bill of it is known. */
     fun estimate(site: String, goods: Double, nowMillis: Long): FeeEstimate? {
         val obs = fresh(site, nowMillis)
-        val newest = obs.firstOrNull() ?: return null
-        var sure = true
+        val newest = basis(obs, nowMillis) ?: return null
+        val isFresh = nowMillis - newest.atMillis <= FRESH_MS
+        var sure = isFresh
         val above = obs.firstNotNullOfOrNull { it.freeDeliveryAbove }
         val paidDelivery = obs.firstOrNull { (it.charges[ChargeKind.Delivery] ?: 0.0) > 0.5 }
         val fee = paidDelivery?.charges?.get(ChargeKind.Delivery)
@@ -130,7 +153,7 @@ class FeeBook(observations: List<FeeObservation> = emptyList()) {
         val steady = listOf(ChargeKind.Handling, ChargeKind.Platform, ChargeKind.Other).sumOf { newest.charges[it] ?: 0.0 }
         val surge = newest.charges[ChargeKind.Surge] ?: 0.0
         if (surge > 0.5) sure = false
-        return FeeEstimate(site, goods, delivery, small + steady + surge, above, sure, newest.atMillis)
+        return FeeEstimate(site, goods, delivery, small + steady + surge, above, sure, newest.atMillis, isFresh)
     }
 
     fun toJson(): JSONArray = JSONArray().apply { seen.forEach { put(it.toJson()) } }
@@ -139,6 +162,13 @@ class FeeBook(observations: List<FeeObservation> = emptyList()) {
         const val PER_SITE = 12
         /** Older bills say little about today's fees. */
         const val MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
+        /** Fees change by the hour (rain, late night, busy times): a bill this recent is today's. */
+        const val FRESH_MS = 60L * 60 * 1000
+        /** An older bill read within this many hours of the time of day now goes by better than a newer one. */
+        private const val SAME_TIME_HOURS = 1
+
+        private fun hourOfDay(millis: Long): Int =
+            java.util.Calendar.getInstance().apply { timeInMillis = millis }.get(java.util.Calendar.HOUR_OF_DAY)
 
         fun parse(json: JSONArray?): FeeBook =
             FeeBook((0 until (json?.length() ?: 0)).mapNotNull { json!!.optJSONObject(it)?.let(FeeObservation::parse) })

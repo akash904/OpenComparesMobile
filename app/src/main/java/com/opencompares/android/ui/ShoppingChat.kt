@@ -110,6 +110,8 @@ fun ShoppingChat(
     onCheckCartAgain: (cardId: Long, SiteCart) -> Unit,
     /** Reads a site's cart line by line and shows it in the chat; adds nothing. */
     onShowCart: (String) -> Unit,
+    /** Reads a site's bill again for today's fees; adds nothing. */
+    onRecheckFees: (String) -> Unit,
     /** The sites that are on, for the examples offered before the first message. */
     siteKeys: List<String>,
     /** Asks to empty these sites' carts completely. */
@@ -306,7 +308,8 @@ fun ShoppingChat(
                             onCheckTotals = if (entry.id == lastResultId && work == ShoppingWork.Idle) {
                                 { confirming = entry.result }
                             } else null,
-                            charges = session::chargesFor
+                            charges = session::chargesFor,
+                            onRecheckFees = if (entry.id == lastResultId && work == ShoppingWork.Idle) onRecheckFees else null
                         )
                         is ChatEntry.CartCard -> CartCard(
                             comparison = entry.comparison,
@@ -723,7 +726,9 @@ private fun ResultCard(
     /** Asks to fill every site's cart, to compare the bills; null on older prices, or while busy. */
     onCheckTotals: (() -> Unit)?,
     /** A site's likely charges on an order of so much, from its recent bills; null if none is known. */
-    charges: (String, Double) -> FeeEstimate? = { _, _ -> null }
+    charges: (String, Double) -> FeeEstimate? = { _, _ -> null },
+    /** Reads a site's bill again for today's fees; null on older prices, or while busy. */
+    onRecheckFees: ((String) -> Unit)? = null
 ) {
     val result = entry.result
     // One decision first: where to buy, what it costs, why, what goes in, and one button. The
@@ -732,7 +737,7 @@ private fun ResultCard(
     val withItems = result.sites.count { it.found.isNotEmpty() }
     var open by rememberSaveable(entry.id) { mutableStateOf(false) }
     ChatCard {
-        Headline(result, pick, siteName, charges)
+        Headline(result, pick, siteName, charges, onRecheckFees)
         entry.warnings.forEach {
             Spacer(Modifier.height(4.dp))
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -816,14 +821,47 @@ private fun headlineSite(result: BasketResult): SiteTotal? {
  * sites' charges are counted. Nothing when no bill from that site is known.
  */
 @Composable
-private fun WithCharges(result: BasketResult, pick: SiteTotal, siteName: (String) -> String, charges: (String, Double) -> FeeEstimate?) {
-    val fee = charges(pick.providerKey, pick.subtotal) ?: return
+private fun WithCharges(
+    result: BasketResult,
+    pick: SiteTotal,
+    siteName: (String) -> String,
+    charges: (String, Double) -> FeeEstimate?,
+    onRecheckFees: ((String) -> Unit)?
+) {
     val name = siteName(pick.providerKey)
+    val fee = charges(pick.providerKey, pick.subtotal)
+    if (fee == null) {
+        // No bill read from this site yet: say so, with the best total whose charges are known.
+        val known = result.sites.filter { it.complete && it.found.isNotEmpty() && it.providerKey != pick.providerKey }
+            .mapNotNull { s -> charges(s.providerKey, s.subtotal)?.let { s to it } }
+            .minByOrNull { it.second.total }
+        Text(
+            "$name's delivery and other charges aren't known yet: no bill of it read lately." +
+                (known?.let { (s, f) -> " ${siteName(s.providerKey)} comes to about ${formatRupees(f.total)} with its charges (bill read ${readWhen(f.fromMillis)})." } ?: ""),
+            style = MaterialTheme.typography.bodySmall
+        )
+        if (known != null && onRecheckFees != null) {
+            TextButton(onClick = { onRecheckFees(known.first.providerKey) }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                Text("Recheck ${siteName(known.first.providerKey)}'s fees")
+            }
+        }
+        return
+    }
     Text(
         "About ${formatRupees(fee.total)} with ${if (fee.charges < 0.5) "no charges" else "${formatRupees(fee.charges)} in charges"}, " +
-            "going by your last $name bill" + if (fee.sure) "" else " (partly a guess)",
+            "going by your $name bill read ${readWhen(fee.fromMillis)}" +
+            when {
+                !fee.fresh -> ". Fees change by the hour, so it may differ now."
+                !fee.sure -> " (partly a guess)."
+                else -> "."
+            },
         style = MaterialTheme.typography.bodySmall
     )
+    if (onRecheckFees != null) {
+        TextButton(onClick = { onRecheckFees(pick.providerKey) }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+            Text("Recheck $name's fees")
+        }
+    }
     fee.shortOfFreeDelivery?.let { gap ->
         Text("${formatRupees(gap)} more on $name for free delivery (saves ${formatRupees(fee.delivery)}).", style = MaterialTheme.typography.bodySmall)
     }
@@ -839,9 +877,28 @@ private fun WithCharges(result: BasketResult, pick: SiteTotal, siteName: (String
     }
 }
 
+/** "at 3:25 pm" today, "yesterday at 3:25 pm", or "on 26 Nov at 3:25 pm". */
+private fun readWhen(millis: Long): String {
+    val time = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(millis))
+    val then = java.util.Calendar.getInstance().apply { timeInMillis = millis }
+    val today = java.util.Calendar.getInstance()
+    val days = (today.get(java.util.Calendar.DAY_OF_YEAR) - then.get(java.util.Calendar.DAY_OF_YEAR) + 365) % 365
+    return when (days) {
+        0 -> "at $time"
+        1 -> "yesterday at $time"
+        else -> "on " + java.text.SimpleDateFormat("d MMM", java.util.Locale.getDefault()).format(java.util.Date(millis)) + " at $time"
+    }
+}
+
 /** "Buy on Blinkit: ₹320 for both items", why, and the cheapest site when it is another one. */
 @Composable
-private fun Headline(result: BasketResult, pick: SiteTotal?, siteName: (String) -> String, charges: (String, Double) -> FeeEstimate?) {
+private fun Headline(
+    result: BasketResult,
+    pick: SiteTotal?,
+    siteName: (String) -> String,
+    charges: (String, Double) -> FeeEstimate?,
+    onRecheckFees: ((String) -> Unit)?
+) {
     val recommended = result.recommended
     val bold = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
     when {
@@ -858,7 +915,7 @@ private fun Headline(result: BasketResult, pick: SiteTotal?, siteName: (String) 
                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
                 )
             }
-            WithCharges(result, pick, siteName, charges)
+            WithCharges(result, pick, siteName, charges, onRecheckFees)
         }
         recommended != null -> {
             Text("Split the order: ${formatRupees(result.cheapestSplitTotal)}", style = bold, color = MaterialTheme.colorScheme.primary)

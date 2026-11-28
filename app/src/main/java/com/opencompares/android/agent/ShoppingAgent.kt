@@ -133,6 +133,8 @@ object ShoppingAgent {
         - Item prices aren't the bill: delivery, handling and small-cart fees can change which site is cheapest, and a
           split pays each site's fees. show_results tells you the cheapest ways with charges from bills seen lately;
           compare_plans gives every way in full. Recommend by those totals, and say when a total is an estimate. When
+          the site you recommend has unknown charges, say so in your reply and give the cheapest total whose charges
+          are known, so the shopper can weigh them. When
           an order is a little short of a site's free delivery, suggest_top_up says by how much and which list items
           that site also sells; suggest moving those, or ask what else the shopper needs there. Never add things they
           didn't ask for to reach it.
