@@ -218,6 +218,10 @@
         }
       }
     }
+    // Flipkart's main cart: no − or +, but a "Qty: 1" picker and a "Remove" link on each line.
+    // Remove takes the whole line out, the same as − at 1. Only in a box that holds one line.
+    var picker = qtyLine(card);
+    if (picker) return picker;
     var walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {
       var node = walker.currentNode;
@@ -254,6 +258,28 @@
       }
     }
     return null;
+  }
+
+  // Visible text-only elements inside box whose text matches re.
+  function leavesMatching(box, re) {
+    var all = box.querySelectorAll("div, span, a, button");
+    var out = [];
+    for (var i = 0; i < all.length; i++) {
+      var e = all[i];
+      if (e.firstElementChild || e.getBoundingClientRect().width === 0) continue;
+      if (re.test((e.textContent || "").trim())) out.push(e);
+    }
+    return out;
+  }
+
+  // A cart line drawn as "Qty: N" with a "Remove" link (Flipkart's main cart), when box holds
+  // exactly one such line: {count, plus: null, minus: the Remove link}. Otherwise null.
+  function qtyLine(box) {
+    var qty = leavesMatching(box, /^qty:?\s*\d{1,2}$/i);
+    if (qty.length !== 1) return null;
+    var remove = leavesMatching(box, /^remove$/i);
+    if (remove.length !== 1 || remove[0].closest("[role=dialog], [role=alertdialog], dialog")) return null;
+    return { count: parseInt(/(\d{1,2})$/.exec(qty[0].textContent.trim())[1], 10), plus: null, minus: clickable(remove[0]) };
   }
 
   // Distinct add or increase controls inside an element: one per product card.
@@ -475,6 +501,17 @@
         if (!s0 || !s0.minus || s0.minus.closest("[aria-hidden=true]")) continue;
         keep(s0);
         break;
+      }
+    }
+    // Lines with a "Qty: N" picker and a "Remove" link (Flipkart's main cart): the smallest box
+    // around each Remove that holds one such line.
+    var removes = leavesMatching(document.body, /^remove$/i);
+    for (var r = 0; r < removes.length; r++) {
+      if (removes[r].closest("header, nav, footer, [role=dialog], [role=alertdialog], dialog")) continue;
+      for (var lb = removes[r].parentElement, lu = 0; lb && lb !== document.body && lu < 12; lb = lb.parentElement, lu++) {
+        if (leavesMatching(lb, /^qty:?\s*\d{1,2}$/i).length > 1) break;
+        var ql = qtyLine(lb);
+        if (ql) { keep(ql); break; }
       }
     }
     var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
