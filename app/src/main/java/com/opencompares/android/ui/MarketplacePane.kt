@@ -20,14 +20,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -85,7 +89,9 @@ fun MarketplacePane(
     /** What a shopping run is doing in this pane right now, if anything. */
     activity: SiteActivity? = null,
     /** One slim line for the name and [activity] and no buttons, for the strip of panes the shopper watches. */
-    slimHeader: Boolean = false
+    slimHeader: Boolean = false,
+    /** Back to the shopping chat; full screen, where this header is the only bar. */
+    onOpenChat: (() -> Unit)? = null
 ) {
     val key = provider.key
     // Only refers to the view model and the key, so it never goes stale.
@@ -139,7 +145,12 @@ fun MarketplacePane(
                     },
                     onHome = { viewModel.goHome(key) },
                     onReload = { viewModel.reload(key) },
-                    onToggleDesktop = { viewModel.toggleDesktop(key) }
+                    onToggleDesktop = { viewModel.toggleDesktop(key) },
+                    onOpenChat = onOpenChat,
+                    // Full screen has no other bar, so the page size lives in this menu then.
+                    zoom = if (isFullscreen) viewModel.globalZoom else null,
+                    onZoomOut = viewModel::zoomOut,
+                    onZoomIn = viewModel::zoomIn
                 )
                 activity?.let { ActivityStrip(it) }
             }
@@ -231,7 +242,11 @@ private fun PaneHeader(
     onToggleFullscreen: () -> Unit,
     onHome: () -> Unit,
     onReload: () -> Unit,
-    onToggleDesktop: () -> Unit
+    onToggleDesktop: () -> Unit,
+    onOpenChat: (() -> Unit)?,
+    zoom: Int?,
+    onZoomOut: () -> Unit,
+    onZoomIn: () -> Unit
 ) {
     val context = LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
@@ -267,6 +282,15 @@ private fun PaneHeader(
                         contentDescription = if (isFullscreen) "Exit fullscreen" else "Enter fullscreen",
                         modifier = Modifier.size(16.dp)
                     )
+                }
+                onOpenChat?.let { open ->
+                    IconButton(onClick = open, modifier = Modifier.size(28.dp)) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Chat,
+                            contentDescription = "Shopping chat",
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
                 Box {
                     IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(28.dp)) {
@@ -312,8 +336,35 @@ private fun PaneHeader(
                                 onToggleDesktop()
                             }
                         )
+                        zoom?.let { ZoomMenuRow(zoom = it, onZoomOut = onZoomOut, onZoomIn = onZoomIn) }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * A menu line for the page size: smaller, how big, bigger. Its buttons leave the menu open,
+ * so a few presses can find the right size.
+ */
+@Composable
+internal fun ZoomMenuRow(zoom: Int, onZoomOut: () -> Unit, onZoomIn: () -> Unit) {
+    Row(
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("Page size", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(end = 8.dp))
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+            IconButton(onClick = onZoomOut, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Filled.ZoomOut, contentDescription = "Smaller", modifier = Modifier.size(20.dp))
+            }
+            LinearProgressIndicator(
+                progress = { zoom / 100f },
+                modifier = Modifier.width(48.dp).height(4.dp)
+            )
+            IconButton(onClick = onZoomIn, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Filled.ZoomIn, contentDescription = "Bigger", modifier = Modifier.size(20.dp))
             }
         }
     }

@@ -35,19 +35,16 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.LocalOffer
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Store
-import androidx.compose.material.icons.filled.ZoomIn
-import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -269,7 +266,8 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
 
     Scaffold(
         topBar = {
-            TopAppBar(
+            // Only over the chat: the sites get one slim bar of their own, so pages keep the room.
+            if (showChat) TopAppBar(
                 modifier = Modifier
                     .statusBarsPadding()
                     .height(50.dp),
@@ -291,7 +289,7 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                 },
                 actions = {
                     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
-                        if (showChat && viewModel.shopping.canReset) {
+                        if (viewModel.shopping.canReset) {
                             IconButton(onClick = { confirmReset = true }, modifier = Modifier.size(32.dp)) {
                                 Icon(
                                     Icons.Filled.RestartAlt,
@@ -301,29 +299,13 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                                 )
                             }
                         }
-                        IconButton(onClick = { showChat = !showChat }, modifier = Modifier.size(32.dp)) {
+                        IconButton(onClick = { showChat = false }, modifier = Modifier.size(32.dp)) {
                             Icon(
-                                if (showChat) Icons.Filled.GridView else Icons.AutoMirrored.Filled.Chat,
-                                contentDescription = if (showChat) "Show sites" else "Shopping chat",
+                                Icons.Filled.GridView,
+                                contentDescription = "Show sites",
                                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier.size(18.dp)
                             )
-                        }
-                        if (!showChat) {
-                            IconButton(
-                                onClick = {
-                                    showPrices = true
-                                    viewModel.openPrices(store)
-                                },
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(
-                                    Icons.Filled.LocalOffer,
-                                    contentDescription = "Read prices",
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
                         }
                         IconButton(onClick = { showChatGpt = true }, modifier = Modifier.size(32.dp)) {
                             Icon(
@@ -333,13 +315,6 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                                 modifier = Modifier.size(18.dp)
                             )
                         }
-                    }
-                    if (!showChat) {
-                        ZoomControls(
-                            zoom = viewModel.globalZoom,
-                            onZoomOut = viewModel::zoomOut,
-                            onZoomIn = viewModel::zoomIn
-                        )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -362,22 +337,26 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
             val stripHeight = maxHeight * WATCH_STRIP_SHARE
             val panelHeight = maxHeight - stripHeight
             Column(Modifier.fillMaxSize().padding(bottom = if (watching) panelHeight else 0.dp)) {
-                if (!watching) {
-                    SearchBar(
+                val fullScreenProvider = viewModel.fullScreenPane?.let { key ->
+                    viewModel.visibleProviders.firstOrNull { it.key == key }
+                }
+                // A site full screen has only its own header; the grid has this one bar.
+                if (!watching && fullScreenProvider == null) {
+                    SitesBar(
                         query = viewModel.query,
                         onQueryChange = { viewModel.query = it },
                         onSearch = runSearch,
-                        onOpenSettings = { showSettings = true }
+                        onOpenChat = { showChat = true },
+                        onReadPrices = {
+                            showPrices = true
+                            viewModel.openPrices(store)
+                        },
+                        onOpenSettings = { showSettings = true },
+                        onChatGpt = { showChatGpt = true },
+                        zoom = viewModel.globalZoom,
+                        onZoomOut = viewModel::zoomOut,
+                        onZoomIn = viewModel::zoomIn
                     )
-
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
-                    )
-                }
-
-                val fullScreenProvider = viewModel.fullScreenPane?.let { key ->
-                    viewModel.visibleProviders.firstOrNull { it.key == key }
                 }
                 when {
                     // Saved settings are still loading; drawing nothing avoids building default panes.
@@ -393,7 +372,8 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        onOpenChat = { showChat = true }
                     )
 
                     viewModel.visibleProviders.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -660,82 +640,73 @@ private fun MarketplaceGrid(
     }
 }
 
+/**
+ * The one bar over the grid of sites: back to the chat, search every site, read prices, and a
+ * menu for the rest (sites, ChatGPT account, page size).
+ */
 @Composable
-private fun ZoomControls(zoom: Int, onZoomOut: () -> Unit, onZoomIn: () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
-            IconButton(onClick = onZoomOut, modifier = Modifier.size(28.dp)) {
-                Icon(
-                    Icons.Filled.ZoomOut,
-                    contentDescription = "Zoom out",
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxHeight()
-                .padding(horizontal = 4.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            LinearProgressIndicator(
-                progress = { zoom / 100f },
-                modifier = Modifier.width(64.dp).height(4.dp),
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                trackColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.2f)
-            )
-        }
-        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
-            IconButton(onClick = onZoomIn, modifier = Modifier.size(28.dp)) {
-                Icon(
-                    Icons.Filled.ZoomIn,
-                    contentDescription = "Zoom in",
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SearchBar(
+private fun SitesBar(
     query: String,
     onQueryChange: (String) -> Unit,
     onSearch: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenChat: () -> Unit,
+    onReadPrices: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onChatGpt: () -> Unit,
+    zoom: Int,
+    onZoomOut: () -> Unit,
+    onZoomIn: () -> Unit
 ) {
-    Card(
+    var menuOpen by remember { mutableStateOf(false) }
+    val tint = MaterialTheme.colorScheme.onPrimaryContainer
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+            .background(MaterialTheme.colorScheme.primaryContainer)
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+            IconButton(onClick = onOpenChat, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "Shopping chat", tint = tint, modifier = Modifier.size(20.dp))
+            }
             CompactSearchField(
                 value = query,
                 onValueChange = onQueryChange,
-                placeholder = "Search...",
+                placeholder = "Search all sites",
                 onSearch = onSearch,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).padding(horizontal = 4.dp)
             )
-            Spacer(Modifier.width(8.dp))
-            Button(onClick = onSearch, modifier = Modifier.height(32.dp)) {
-                Text("Search", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium))
+            IconButton(onClick = onSearch, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Filled.Search, contentDescription = "Search", tint = tint, modifier = Modifier.size(20.dp))
             }
-            Spacer(Modifier.width(12.dp))
-            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
-                Button(onClick = onOpenSettings, modifier = Modifier.height(32.dp)) {
-                    Icon(Icons.Filled.Store, contentDescription = "Marketplaces", modifier = Modifier.size(16.dp))
+            IconButton(onClick = onReadPrices, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Filled.LocalOffer, contentDescription = "Read prices", tint = tint, modifier = Modifier.size(20.dp))
+            }
+            Box {
+                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "More options", tint = tint, modifier = Modifier.size(20.dp))
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Marketplaces") },
+                        leadingIcon = { Icon(Icons.Filled.Store, contentDescription = null) },
+                        onClick = {
+                            menuOpen = false
+                            onOpenSettings()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("ChatGPT account") },
+                        leadingIcon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null) },
+                        onClick = {
+                            menuOpen = false
+                            onChatGpt()
+                        }
+                    )
+                    ZoomMenuRow(zoom = zoom, onZoomOut = onZoomOut, onZoomIn = onZoomIn)
                 }
             }
-            Spacer(Modifier.width(8.dp))
         }
     }
 }
