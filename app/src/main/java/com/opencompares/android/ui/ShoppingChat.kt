@@ -197,7 +197,7 @@ fun ShoppingChat(
             }
             HorizontalDivider()
             AutoModeRow(autoMode, autoEmptyFirst, onClick = { autoSetup = true })
-            MessageInput(enabled = signedIn && work == ShoppingWork.Idle, autoMode = autoMode, onSend = onSend)
+            MessageInput(enabled = signedIn, canSend = work == ShoppingWork.Idle, autoMode = autoMode, onSend = onSend)
         }
     }
 }
@@ -550,11 +550,15 @@ private fun OptionRow(option: ItemOption, isCheapest: Boolean, siteName: String,
     }
 }
 
+/**
+ * The message box. It stays usable while the assistant works, so it keeps its focus and the
+ * keyboard keeps its room; only sending waits until [canSend].
+ */
 @Composable
-private fun MessageInput(enabled: Boolean, autoMode: Boolean, onSend: (String) -> Unit) {
+private fun MessageInput(enabled: Boolean, canSend: Boolean, autoMode: Boolean, onSend: (String) -> Unit) {
     var text by rememberSaveable { mutableStateOf("") }
     val send = {
-        if (text.isNotBlank()) {
+        if (canSend && text.isNotBlank()) {
             onSend(text)
             text = ""
         }
@@ -570,7 +574,7 @@ private fun MessageInput(enabled: Boolean, autoMode: Boolean, onSend: (String) -
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = { send() })
         )
-        IconButton(onClick = send, enabled = enabled && text.isNotBlank()) {
+        IconButton(onClick = send, enabled = enabled && canSend && text.isNotBlank()) {
             Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
         }
     }
