@@ -22,6 +22,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -70,6 +71,8 @@ fun CartConfirmDialog(
                         "Nothing is ordered. The items stay in the carts until you order or remove them.",
                     style = MaterialTheme.typography.bodySmall
                 )
+                Spacer(Modifier.height(12.dp))
+                Text("Carts to fill", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 sites.forEach { site ->
                     val key = site.providerKey
                     Spacer(Modifier.height(8.dp))
@@ -103,20 +106,26 @@ fun CartConfirmDialog(
                         }
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-                HorizontalDivider()
+                // An on/off setting for the whole run, set apart from the site ticks above.
+                Spacer(Modifier.height(16.dp))
                 Row(
-                    Modifier.fillMaxWidth().clickable { emptyFirst = !emptyFirst },
-                    verticalAlignment = Alignment.Top
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .clickable { emptyFirst = !emptyFirst }
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Checkbox(checked = emptyFirst, onCheckedChange = { emptyFirst = it })
-                    Column(Modifier.weight(1f).padding(top = 12.dp)) {
+                    Column(Modifier.weight(1f)) {
                         Text("Empty these carts first", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
                         Text(
                             "Takes everything out of the ticked sites' carts, items you added yourself too, so each bill shows only this list.",
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(checked = emptyFirst, onCheckedChange = { emptyFirst = it })
                 }
             }
         },
