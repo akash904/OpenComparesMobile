@@ -138,6 +138,20 @@ class OffersTest {
     }
 
     @Test
+    fun productPhotosAreKeptOnlyFromSecureAddresses() {
+        val json = JSONObject().put(
+            "products", JSONArray()
+                .put(JSONObject().put("name", "Amul Butter").put("priceText", "₹62").put("image", "https://cdn.example/butter.jpg"))
+                .put(JSONObject().put("name", "Amul Cheese").put("priceText", "₹120").put("image", "http://cdn.example/cheese.jpg"))
+                .put(JSONObject().put("name", "Amul Ghee").put("priceText", "₹300"))
+        )
+        val offers = OfferParser.parse("blinkit", json).offers
+        assertEquals("https://cdn.example/butter.jpg", offers[0].imageUrl)
+        assertNull(offers[1].imageUrl)
+        assertNull(offers[2].imageUrl)
+    }
+
+    @Test
     fun quantityFallsBackToTheName() {
         val json = JSONObject().put(
             "products", JSONArray().put(JSONObject().put("name", "Whole Farm Grocery Almonds (200 g)").put("priceText", "₹282"))

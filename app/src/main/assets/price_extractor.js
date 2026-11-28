@@ -215,6 +215,18 @@
       if (anchor) link = anchor.href;
     }
 
+    // The product photo: the card's biggest picture with a real address (lazy ones keep it in data-src).
+    var image = null, imageArea = 0;
+    var imgs = cd.querySelectorAll("img");
+    for (var g = 0; g < imgs.length && g < 12; g++) {
+      var im = imgs[g];
+      var src = im.currentSrc || im.src || im.getAttribute("data-src") || "";
+      if (!/^https:\/\//.test(src)) continue;
+      var box = im.getBoundingClientRect();
+      var area = Math.max(box.width * box.height, 1);
+      if (area > imageArea) { image = src; imageArea = area; }
+    }
+
     var qty = pickQuantity(lines, name);
     var disc = body.match(DISCOUNT_RE);
     var eta = body.match(ETA_RE);
@@ -230,6 +242,7 @@
       inStock: !OOS_RE.test(body),
       canAdd: canAdd,
       link: link,
+      image: image,
       top: Math.round(rect.top + (window.scrollY || 0))
     });
   }

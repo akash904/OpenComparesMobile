@@ -22,9 +22,15 @@ enum class AssistantAction(val wire: String) {
 
 /**
  * ChatGPT's answer to one shopping message: what to say, the whole updated list (null when
- * the message leaves it as it was), and what the app should do next.
+ * the message leaves it as it was), what the app should do next, and a few things the
+ * shopper might say next, offered as quick replies.
  */
-data class AssistantTurn(val reply: String?, val items: List<WantedItem>?, val action: AssistantAction)
+data class AssistantTurn(
+    val reply: String?,
+    val items: List<WantedItem>?,
+    val action: AssistantAction,
+    val suggestions: List<String> = emptyList()
+)
 
 object AssistantPrompts {
     const val MAX_ITEMS = 15
@@ -74,11 +80,14 @@ object AssistantPrompts {
         At most $MAX_ITEMS items. Do not add items they did not ask for or agree to.
 
         Reply with JSON only, without code fences, in exactly this shape:
-        {"reply":"what you say to the shopper","items":null,"action":"none"}
+        {"reply":"what you say to the shopper","items":null,"action":"none","suggestions":["Search prices","Show cheaper ones"]}
         - reply: friendly and short, one or two sentences; up to four when giving advice. Plain text, no markdown.
         - items: null when this message doesn't change the list; otherwise the whole updated list, like
           [{"id":1,"name":"Amul Taaza toned milk","search":"amul taaza milk","want":"1 l","count":2},{"id":null,"name":"Bread","search":"bread","want":null,"count":1}]
         - action: "none", "search", "show_list" or "fill_carts".
+        - suggestions: up to 3 short replies the shopper is likely to send next, in their own words (2 to 5 words
+          each), that move the shopping forward, such as "Search prices", "Show cheaper ones", "Add it to the cart"
+          or an answer to your question. None that repeat what is happening now. [] if nothing fits.
         If the message has nothing to do with shopping, say so briefly, with items null and action "none".
     """.trimIndent()
 
@@ -175,10 +184,14 @@ object AssistantPrompts {
         val json = extractJson(reply) ?: throw ShoppingFormatException("No JSON object in the reply")
         val items = json.optJSONArray("items")?.let { parseItems(it) }
         if (items == null && json.has("items") && !json.isNull("items")) throw ShoppingFormatException("Items aren't a list")
+        val suggestions = json.optJSONArray("suggestions")?.let { array ->
+            (0 until array.length()).mapNotNull { i -> array.optString(i).trim().takeIf { it.isNotEmpty() && it.length <= MAX_SUGGESTION_CHARS } }
+        }.orEmpty().distinctBy { it.lowercase() }.take(MAX_SUGGESTIONS)
         return AssistantTurn(
             reply = json.optString("reply").trim().ifEmpty { null }?.take(MAX_REPLY_CHARS),
             items = items,
-            action = AssistantAction.from(json.optString("action"))
+            action = AssistantAction.from(json.optString("action")),
+            suggestions = suggestions
         )
     }
 
@@ -207,4 +220,6 @@ object AssistantPrompts {
 
     private const val LINE_CHARS = 400
     private const val MAX_REPLY_CHARS = 600
+    private const val MAX_SUGGESTIONS = 3
+    private const val MAX_SUGGESTION_CHARS = 40
 }

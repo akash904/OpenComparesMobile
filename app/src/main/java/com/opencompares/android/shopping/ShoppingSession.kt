@@ -33,9 +33,24 @@ sealed interface ChatEntry {
     val id: Long
 
     data class FromUser(override val id: Long, val text: String) : ChatEntry
-    data class FromAssistant(override val id: Long, val text: String, val isError: Boolean = false) : ChatEntry
-    /** The list after a message, with what that message changed (null for no earlier list). */
-    data class ListCard(override val id: Long, val items: List<WantedItem>, val diff: ListDiff? = null) : ChatEntry
+    data class FromAssistant(
+        override val id: Long,
+        val text: String,
+        val isError: Boolean = false,
+        /** Quick replies for the shopper's next message. */
+        val suggestions: List<String> = emptyList()
+    ) : ChatEntry
+    /**
+     * The list after a message, with what that message changed (null for no earlier list).
+     * [full] shows every item, as when the shopper asked to see the list; otherwise it is a
+     * short note of the change, since the whole list is always in the bar above the message box.
+     */
+    data class ListCard(
+        override val id: Long,
+        val items: List<WantedItem>,
+        val diff: ListDiff? = null,
+        val full: Boolean = false
+    ) : ChatEntry
     data class ResultCard(
         override val id: Long,
         val result: BasketResult,
@@ -199,7 +214,7 @@ class ShoppingSession(
         val reply = chatGpt.ask(AssistantPrompts.INSTRUCTIONS, AssistantPrompts.input(text, list, history, prices))
         if (debugLog) Log.d(TAG, "assistant reply: $reply")
         val turn = AssistantPrompts.parse(reply)
-        turn.reply?.let { r -> add { ChatEntry.FromAssistant(it, r) } }
+        turn.reply?.let { r -> add { ChatEntry.FromAssistant(it, r, suggestions = turn.suggestions) } }
         val updated = turn.items ?: return false to turn.action
         val (items, next) = ListDiff.assignIds(list, updated, nextItemId)
         nextItemId = next
@@ -221,7 +236,7 @@ class ShoppingSession(
         when (action) {
             AssistantAction.None -> Unit
             // A changed list was just shown.
-            AssistantAction.ShowList -> if (!changed) add { ChatEntry.ListCard(it, list) }
+            AssistantAction.ShowList -> if (!changed) add { ChatEntry.ListCard(it, list, full = true) }
             AssistantAction.Search -> searchAll(driver)
             AssistantAction.FillCarts -> {
                 // Prices for the list as it is now, searched afresh if it changed since.

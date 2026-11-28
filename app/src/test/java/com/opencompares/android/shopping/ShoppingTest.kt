@@ -104,6 +104,17 @@ class ShoppingTest {
     }
 
     @Test
+    fun quickRepliesAreShortAndFew() {
+        val turn = AssistantPrompts.parse(
+            """{"reply":"Found two mats.","items":null,"action":"none","suggestions":
+              ["Choose the cheaper one","choose the cheaper one","","Show me a bigger mat for twins, please, with a long name","Add it to the cart","Search again"]}"""
+        )
+        // Blank, repeated and long ones are dropped, and at most three are kept.
+        assertEquals(listOf("Choose the cheaper one", "Add it to the cart", "Search again"), turn.suggestions)
+        assertEquals(emptyList<String>(), AssistantPrompts.parse("""{"reply":"Hi.","items":null}""").suggestions)
+    }
+
+    @Test
     fun theConversationIsSentWithEachMessage() {
         val entries = listOf(
             ChatEntry.FromUser(1, "which play mat is best for babies"),

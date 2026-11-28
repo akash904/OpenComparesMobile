@@ -1,7 +1,9 @@
 package com.opencompares.android.ui
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +26,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -36,6 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -50,11 +55,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.opencompares.android.prices.formatRupees
 import com.opencompares.android.shopping.BasketResult
 import com.opencompares.android.shopping.SiteCart
@@ -134,7 +141,6 @@ fun ShoppingChat(
             onDismiss = { autoSetup = false }
         )
     }
-    val lastListId = session.entries.lastOrNull { it is ChatEntry.ListCard }?.id
 
     LaunchedEffect(session.entries.size, work) {
         val count = listState.layoutInfo.totalItemsCount
@@ -159,18 +165,15 @@ fun ShoppingChat(
                     when (entry) {
                         is ChatEntry.FromUser -> Bubble(entry.text, fromUser = true)
                         is ChatEntry.FromAssistant -> Bubble(entry.text, fromUser = false, isError = entry.isError)
-                        is ChatEntry.ListCard -> ListCard(
-                            items = entry.items,
-                            diff = entry.diff,
-                            // Only the latest list can be searched; older ones are history.
-                            canSearch = entry.id == lastListId && work == ShoppingWork.Idle,
-                            isUpdate = session.hasResults,
-                            onFindPrices = onFindPrices
-                        )
+                        is ChatEntry.ListCard -> ListCard(entry.items, entry.diff, entry.full)
                         is ChatEntry.ResultCard -> ResultCard(
                             entry = entry,
                             siteName = siteName,
                             onOpenOffer = onOpenOffer,
+                            // Choosing a product is a message to the assistant, so the chat shows what was asked.
+                            onChoose = if (entry.id == lastResultId && work == ShoppingWork.Idle && signedIn) {
+                                { plan, option, similar -> onSend(chooseMessage(plan, option, similar, siteName)) }
+                            } else null,
                             // Only the newest prices can go in the carts; older ones may be stale.
                             onCheckTotals = if (entry.id == lastResultId && work == ShoppingWork.Idle) {
                                 { confirming = entry.result }
@@ -198,8 +201,23 @@ fun ShoppingChat(
                 if (work != ShoppingWork.Idle) {
                     item(key = "work") { WorkRow(work, onStop = session::stop) }
                 }
+                // Quick replies from the assistant's latest answer, until the shopper writes again.
+                val suggestions = session.entries
+                    .drop(session.entries.indexOfLast { it is ChatEntry.FromUser } + 1)
+                    .filterIsInstance<ChatEntry.FromAssistant>().lastOrNull()?.suggestions.orEmpty()
+                if (work == ShoppingWork.Idle && signedIn && suggestions.isNotEmpty()) {
+                    item(key = "suggestions") { QuickReplies(suggestions, onSend) }
+                }
             }
             HorizontalDivider()
+            if (session.list.isNotEmpty()) {
+                ListBar(
+                    items = session.list,
+                    isUpdate = session.hasResults,
+                    canSearch = work == ShoppingWork.Idle,
+                    onFindPrices = onFindPrices
+                )
+            }
             AutoModeRow(autoMode, autoEmptyFirst, onClick = { autoSetup = true })
             MessageInput(enabled = signedIn, canSend = work == ShoppingWork.Idle, autoMode = autoMode, onSend = onSend)
         }
@@ -315,16 +333,21 @@ private fun ChatCard(content: @Composable () -> Unit) {
     ) { content() }
 }
 
+/**
+ * What a message did to the list. The whole list is always in the bar above the message box,
+ * so the chat only notes the change, unless the shopper asked to see the list ([full]).
+ */
 @Composable
-private fun ListCard(
-    items: List<WantedItem>,
-    diff: ListDiff?,
-    canSearch: Boolean,
-    isUpdate: Boolean,
-    onFindPrices: () -> Unit
-) {
+private fun ListCard(items: List<WantedItem>, diff: ListDiff?, full: Boolean) {
+    if (!full) {
+        ChatCard {
+            Text(if (diff == null) "Your list" else "List updated", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            Text(changeNote(items, diff), style = MaterialTheme.typography.bodySmall)
+        }
+        return
+    }
     ChatCard {
-        Text(if (diff == null) "Your list" else "Your list, updated", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+        Text("Your list", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.height(4.dp))
         items.forEach { item ->
             Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.Top) {
@@ -353,15 +376,101 @@ private fun ListCard(
                 modifier = Modifier.padding(vertical = 2.dp)
             )
         }
-        if (canSearch) {
-            Spacer(Modifier.height(8.dp))
-            Button(onClick = onFindPrices) { Text(if (isUpdate) "Update prices" else "Find the best prices") }
-            Hint(
-                if (isUpdate) "Only new or changed items are searched again; the rest reuse recent results."
-                else "Searches each site for every item, with your logins and location. You can also change the list by typing."
+    }
+}
+
+/** "+ Bread · Milk (2 l) · Idli batter → MTR idli mix · − Papaya", or the items of a first list. */
+private fun changeNote(items: List<WantedItem>, diff: ListDiff?): String {
+    fun withAmount(item: WantedItem) = item.name + (item.amountText.takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: "")
+    if (diff == null) return items.joinToString(", ") { withAmount(it) }
+    val parts = items.mapNotNull { item ->
+        when (diff.changes[item.id]) {
+            ItemChange.Added -> "+ ${withAmount(item)}"
+            ItemChange.Replaced -> "${diff.replaced[item.id]?.name} → ${withAmount(item)}"
+            ItemChange.Changed -> withAmount(item)
+            else -> null
+        }
+    } + diff.removed.map { "− ${it.name}" }
+    return parts.joinToString(" · ")
+}
+
+/**
+ * The shopping list, pinned above the message box: one line with the prices button, which
+ * opens to show every item.
+ */
+@Composable
+private fun ListBar(items: List<WantedItem>, isUpdate: Boolean, canSearch: Boolean, onFindPrices: () -> Unit) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+            .animateContentSize()
+    ) {
+        Row(
+            Modifier.fillMaxWidth().clickable { open = !open }.padding(start = 8.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                contentDescription = if (open) "Hide the list" else "Show the list",
+                modifier = Modifier.size(20.dp)
             )
+            Spacer(Modifier.width(6.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "Your list · ${items.size} item${if (items.size == 1) "" else "s"}",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                if (!open) {
+                    Text(
+                        items.joinToString(", ") { it.name },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            TextButton(onClick = onFindPrices, enabled = canSearch) {
+                Text(if (isUpdate) "Update prices" else "Find prices")
+            }
+        }
+        if (open) {
+            Column(Modifier.padding(start = 34.dp, end = 16.dp, bottom = 8.dp)) {
+                items.forEach { item ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                        Text(item.name, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        if (item.amountText.isNotEmpty()) {
+                            Text(item.amountText, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+                Hint(
+                    if (isUpdate) "Update prices searches again only for new or changed items."
+                    else "Find prices searches each site for every item, with your logins and location."
+                )
+            }
         }
     }
+}
+
+/** The assistant's suggested next messages; a tap sends one. */
+@Composable
+private fun QuickReplies(suggestions: List<String>, onSend: (String) -> Unit) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+        suggestions.forEach { text ->
+            SuggestionChip(onClick = { onSend(text) }, label = { Text(text) })
+            Spacer(Modifier.width(8.dp))
+        }
+    }
+}
+
+/** What tapping Choose says to the assistant, so it sets the item to that product and finds it everywhere. */
+private fun chooseMessage(plan: ItemPlan, option: ItemOption, similar: Boolean, siteName: (String) -> String): String {
+    val product = "\"${option.offer.name}\" from ${siteName(option.providerKey)} (${formatRupees(option.offer.price)})"
+    return if (similar) "Use $product instead of ${plan.item.name}, and find it on every site"
+    else "Choose $product for ${plan.item.name}, and find it on every site"
 }
 
 @Composable
@@ -392,6 +501,8 @@ private fun ResultCard(
     entry: ChatEntry.ResultCard,
     siteName: (String) -> String,
     onOpenOffer: (String, String) -> Unit,
+    /** Chooses a product for an item; null on older prices, or while busy. */
+    onChoose: ((ItemPlan, ItemOption, similar: Boolean) -> Unit)?,
     onCheckTotals: (() -> Unit)?
 ) {
     val result = entry.result
@@ -429,7 +540,7 @@ private fun ResultCard(
             Spacer(Modifier.height(10.dp))
             HorizontalDivider()
             Spacer(Modifier.height(6.dp))
-            ItemRows(plan, result, siteName, onOpenOffer)
+            ItemRows(plan, result, siteName, onOpenOffer, onChoose)
         }
     }
 }
@@ -487,7 +598,15 @@ private fun Summary(result: BasketResult, siteName: (String) -> String) {
 }
 
 @Composable
-private fun ItemRows(plan: ItemPlan, result: BasketResult, siteName: (String) -> String, onOpenOffer: (String, String) -> Unit) {
+private fun ItemRows(
+    plan: ItemPlan,
+    result: BasketResult,
+    siteName: (String) -> String,
+    onOpenOffer: (String, String) -> Unit,
+    onChoose: ((ItemPlan, ItemOption, similar: Boolean) -> Unit)?
+) {
+    // Choosing between sites' listings only makes sense when there is more than one.
+    val choose = onChoose?.takeIf { plan.options.size > 1 }
     Row(Modifier.fillMaxWidth()) {
         Text(plan.item.name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), modifier = Modifier.weight(1f))
         if (plan.item.amountText.isNotEmpty()) {
@@ -495,7 +614,10 @@ private fun ItemRows(plan: ItemPlan, result: BasketResult, siteName: (String) ->
         }
     }
     plan.options.forEach { option ->
-        OptionRow(option, isCheapest = plan.hasClearCheapest && option == plan.cheapest, siteName(option.providerKey), onOpenOffer)
+        OptionRow(
+            option, isCheapest = plan.hasClearCheapest && option == plan.cheapest, siteName(option.providerKey), onOpenOffer,
+            chooseLabel = "Choose", onChoose = choose?.let { { it(plan, option, false) } }
+        )
     }
     if (plan.options.size > 1 && !plan.hasClearCheapest) Hint("Same price on more than one site.")
     val missingOn = result.sites.map { it.providerKey }
@@ -514,15 +636,26 @@ private fun ItemRows(plan: ItemPlan, result: BasketResult, siteName: (String) ->
             modifier = Modifier.padding(top = 4.dp)
         )
         plan.similar.forEach { option ->
-            OptionRow(option, isCheapest = false, siteName(option.providerKey), onOpenOffer)
+            OptionRow(
+                option, isCheapest = false, siteName(option.providerKey), onOpenOffer,
+                chooseLabel = "Use instead", onChoose = onChoose?.let { { it(plan, option, true) } }
+            )
         }
-        Hint("Not counted in the totals. To use one, tell me, like \"use ${plan.similar.first().offer.name.take(30)} instead\".")
+        Hint("Not counted in the totals.")
     }
     plan.note?.let { Hint(it) }
 }
 
+/** One site's listing: photo, site, name and size, price, and a button to choose it. Tapping opens it on the site. */
 @Composable
-private fun OptionRow(option: ItemOption, isCheapest: Boolean, siteName: String, onOpenOffer: (String, String) -> Unit) {
+private fun OptionRow(
+    option: ItemOption,
+    isCheapest: Boolean,
+    siteName: String,
+    onOpenOffer: (String, String) -> Unit,
+    chooseLabel: String = "",
+    onChoose: (() -> Unit)? = null
+) {
     val link = option.offer.link
     Row(
         modifier = Modifier
@@ -531,6 +664,18 @@ private fun OptionRow(option: ItemOption, isCheapest: Boolean, siteName: String,
             .padding(vertical = 3.dp),
         verticalAlignment = Alignment.Top
     ) {
+        option.offer.imageUrl?.let { url ->
+            AsyncImage(
+                model = url,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+            )
+            Spacer(Modifier.width(8.dp))
+        }
         Column(Modifier.weight(1f)) {
             Text(
                 if (isCheapest) "$siteName · Cheapest" else siteName,
@@ -547,10 +692,19 @@ private fun OptionRow(option: ItemOption, isCheapest: Boolean, siteName: String,
             )
         }
         Spacer(Modifier.width(8.dp))
-        Text(
-            formatRupees(option.cost),
-            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = if (isCheapest) FontWeight.Bold else FontWeight.Normal)
-        )
+        Column(horizontalAlignment = Alignment.End) {
+            Text(
+                formatRupees(option.cost),
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = if (isCheapest) FontWeight.Bold else FontWeight.Normal)
+            )
+            if (onChoose != null) {
+                OutlinedButton(
+                    onClick = onChoose,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier.height(30.dp)
+                ) { Text(chooseLabel, style = MaterialTheme.typography.labelMedium) }
+            }
+        }
     }
 }
 

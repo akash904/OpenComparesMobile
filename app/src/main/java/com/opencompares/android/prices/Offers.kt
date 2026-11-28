@@ -85,7 +85,9 @@ data class Offer(
     val etaText: String?,
     val inStock: Boolean,
     val canAdd: Boolean,
-    val link: String?
+    val link: String?,
+    /** The product photo on the site, if the card had one. */
+    val imageUrl: String? = null
 ) {
     /** Saving against the list price, in percent, when both are known. */
     val discountPercent: Int?
@@ -162,7 +164,8 @@ object OfferParser {
                     etaText = o.optNullableString("etaText"),
                     inStock = o.optBoolean("inStock", true),
                     canAdd = o.optBoolean("canAdd", false),
-                    link = o.optNullableString("link")
+                    link = o.optNullableString("link"),
+                    imageUrl = o.optNullableString("image")?.takeIf { it.startsWith("https://") }
                 )
             }
         }
