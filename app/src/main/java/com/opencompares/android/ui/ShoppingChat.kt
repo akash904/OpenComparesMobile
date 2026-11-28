@@ -197,7 +197,11 @@ fun ShoppingChat(
                 confirming = null
                 onFillCarts(result, keys, emptyFirst)
             },
-            onDismiss = { confirming = null }
+            onDismiss = {
+                confirming = null
+                // An agent waiting for this answer hears that no carts were filled.
+                session.declineFill()
+            }
         )
     }
     var autoSetup by remember { mutableStateOf(false) }

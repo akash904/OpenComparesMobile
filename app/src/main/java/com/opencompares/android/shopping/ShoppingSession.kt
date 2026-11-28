@@ -13,6 +13,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import com.opencompares.android.chatgpt.ChatGptAccount
 import com.opencompares.android.agent.AgentLoop
+import com.opencompares.android.agent.AgentState
+import kotlinx.coroutines.CompletableDeferred
 import com.opencompares.android.agent.AgentTool
 import com.opencompares.android.agent.AgentStep
 import com.opencompares.android.agent.ListingBook
@@ -261,6 +263,18 @@ class ShoppingSession(
     /** The prices card the agent showed in the current run, if any. */
     private var shownCard: Long? = null
 
+    /**
+     * The last chat entry the agent has heard of. What the app added after it (bills from a
+     * button, emptied carts) goes to the agent with the next message.
+     */
+    private var agentSeen = -1L
+
+    /** The shopper's answer in the fill dialog while the agent waits in fill_carts; null if they closed it. */
+    private var pendingFill: CompletableDeferred<FillChoice?>? = null
+
+    /** The sites whose carts to fill, and whether to empty them first. */
+    private class FillChoice(val sites: List<String>, val emptyFirst: Boolean)
+
     /** One pane, one thing at a time: the agent may search two sites at once, never one site twice. */
     private val paneLocks = HashMap<String, Mutex>()
 
@@ -293,6 +307,7 @@ class ShoppingSession(
 
     init {
         add { ChatEntry.FromAssistant(it, GREETING) }
+        agentSeen = entries.last().id
     }
 
     /**
@@ -369,9 +384,17 @@ class ShoppingSession(
         val on = driver.siteKeys
         val sites = AssistantPrompts.sites(on.map(driver::siteName), (driver.allSites - on.toSet()).map(driver::siteName))
         compactAgentInput()
-        agentInput.put(JSONObject().put("role", "user").put("content", "$sites\n\nShopper: $text"))
+        val events = appEvents()
+        val state = AgentState.snapshot(list, lastResult, lastComparison, takenOut, driver::siteName)
+        // The app's state goes with every message, so the agent answers from what the shopper
+        // sees now (bills included), not from what it remembers of earlier tool results.
+        val content = sites + "\n\n" +
+            (if (events.isEmpty()) "" else "Happened in the app since your last reply:\n$events\n\n") +
+            "${AgentState.MARKER} $state$SHOPPER_SAYS$text"
+        agentInput.put(JSONObject().put("role", "user").put("content", content))
         shownCard = null
         var shown: BasketResult? = null
+        var filledInRun = false
         val walls = HashSet<String>()
         val tools = listOf(
             AgentTool(
@@ -389,10 +412,12 @@ class ShoppingSession(
                 ShoppingAgent.showResultsParams
             ) { args -> agentShow(driver, args, walls).let { (result, summary) -> shown = result; summary } },
             AgentTool(
-                "check_extra_charges",
-                "Asks the shopper to confirm which sites' carts to fill with the shown results. The app then adds them and reads each site's real bill with all charges.",
+                "fill_carts",
+                "Asks the shopper which sites' carts to fill with the prices card in use, and waits for them. The app then " +
+                    "adds the items, reads each site's real bill with all charges, and returns the bills. The shopper may " +
+                    "close the dialog instead.",
                 ShoppingAgent.noParams
-            ) { _ -> agentCheckCharges() },
+            ) { _ -> agentFillCarts(driver, auto) { filledInRun = true } },
             AgentTool("open_cart", "Opens a site's cart, where the shopper orders themselves.", ShoppingAgent.openCartParams) { args ->
                 openCart(driver, args.optString("site").ifEmpty { null })
                 "Opened."
@@ -440,9 +465,25 @@ class ShoppingSession(
             reply.isNotEmpty() -> add { ChatEntry.FromAssistant(it, reply) }
             !result.finished -> add { ChatEntry.FromAssistant(it, "I stopped after many steps without an answer. Try asking more simply.", isError = true) }
         }
+        // The agent saw everything up to here; auto mode's bills below reach it with the next message.
+        agentSeen = entries.last().id
         val picked = shown
-        if (auto != null && picked != null) autoFill(driver, auto, picked)
+        if (auto != null && picked != null && !filledInRun) autoFill(driver, auto, picked)
     }
+
+    /**
+     * What the app added to the chat since the agent's last reply, other than the message just
+     * sent: bills from a button, emptied carts, a prices card from Find prices. One line each.
+     */
+    private fun appEvents(): String = entries.dropLast(1).filter { it.id > agentSeen }.mapNotNull { entry ->
+        when (entry) {
+            is ChatEntry.FromAssistant -> if (entry.usageLimit) null else "App: " + entry.text.take(EVENT_CHARS)
+            is ChatEntry.ResultCard -> "App: showed a new prices card (it is the prices in the state)."
+            is ChatEntry.CartCard -> "App: filled carts and read their bills (they are the carts in the state)."
+            is ChatEntry.FromUser -> "Shopper: " + entry.text.take(EVENT_CHARS)
+            is ChatEntry.ListCard -> null
+        }
+    }.joinToString("\n")
 
     /** A tool call the agent finished, for the list of steps under the progress line. */
     private fun doneText(driver: PaneDriver, step: AgentStep, listings: Int?): String? = when (step.tool) {
@@ -450,7 +491,7 @@ class ShoppingSession(
             (listings?.let { "$it listings" } ?: runCatching { JSONObject(step.output).optString("status") }.getOrNull().orEmpty().ifEmpty { "nothing found" })
         "product_details" -> book[step.args.optString("id")]?.let { "Read ${shortName(it.offer.name)} on ${driver.siteName(it.site)}" }
         "show_results" -> "Showed the choices"
-        "check_extra_charges" -> "Asked you which carts to fill"
+        "fill_carts" -> if (runCatching { JSONObject(step.output).optString("status") }.getOrNull() == "filled") "Filled the carts and read the bills" else "No carts filled"
         "open_cart" -> "Opened a cart"
         "set_sites" -> "Changed the sites"
         else -> null
@@ -482,6 +523,7 @@ class ShoppingSession(
         "search_site" -> "Searching ${step.args.optString("site")} for “${step.args.optString("query")}”…"
         "product_details" -> book[step.args.optString("id")]?.let { "Reading ${shortName(it.offer.name)} on ${driver.siteName(it.site)}…" } ?: "Reading a product page…"
         "show_results" -> "Showing the choices…"
+        "fill_carts" -> "Waiting for you to choose the carts…"
         else -> "Working…"
     }
 
@@ -601,32 +643,87 @@ class ShoppingSession(
         return result to summary
     }
 
-    /** check_extra_charges: the app asks the shopper which carts to fill, as its own button does. */
-    private fun agentCheckCharges(): String {
+    /**
+     * fill_carts: the app asks the shopper which sites' carts to fill, as its own button does,
+     * and waits for the answer; then fills them, reads the bills and returns them. In auto mode
+     * the shopper already said yes: every site with any of the items is filled without asking.
+     */
+    private suspend fun agentFillCarts(driver: PaneDriver, auto: AutoRun?, onFilled: () -> Unit): String {
         val result = lastResult ?: return JSONObject().put("error", "Nothing is shown yet: call show_results first.").toString()
-        fillRequest = result
-        return "The app asked the shopper which sites' carts to fill. They confirm in the app, and the bills then show in the chat."
+        if (auto != null) {
+            autoFill(driver, auto, result)
+        } else {
+            val waiting = CompletableDeferred<FillChoice?>()
+            pendingFill = waiting
+            fillRequest = result
+            val choice = try {
+                withTimeoutOrNull(FILL_WAIT_MS) { waiting.await() }
+            } finally {
+                pendingFill = null
+                fillRequest = null
+            }
+            if (choice == null || choice.sites.isEmpty()) {
+                return JSONObject().put("status", "closed")
+                    .put(
+                        "note",
+                        "The shopper closed the dialog without filling any cart, and it is gone now. If they still want " +
+                            "the totals, they can tap Check extra charges or ask you again."
+                    ).toString()
+            }
+            driver.showAllPanes()
+            if (choice.emptyFirst) clearCarts(driver, choice.sites, "Emptied the carts first:") { planned(result, it) }
+            fill(driver, result, choice.sites)
+        }
+        onFilled()
+        val carts = lastComparison ?: return JSONObject().put("status", "failed").put("note", "No bill could be read.").toString()
+        return JSONObject().put("status", "filled")
+            .put("carts", AgentState.carts(carts, list, takenOut, driver::siteName)).toString()
+    }
+
+    /**
+     * The fill dialog was closed without filling: the agent waiting in fill_carts hears so.
+     * Nothing happens when no agent is waiting.
+     */
+    fun declineFill() {
+        pendingFill?.complete(null)
     }
 
     /**
      * The agent's conversation before a new message: earlier listings and product pages are cut
-     * short (their ids still work) and earlier reasoning is dropped, so each message doesn't
-     * resend everything read so far.
+     * short (their ids still work), earlier reasoning is dropped and earlier app states are
+     * replaced by a note (each message carries the current one), so each message doesn't resend
+     * everything read so far. Tool calls a stopped run left without an answer are dropped too:
+     * the conversation can't be sent with them.
      */
     private fun compactAgentInput() {
+        val items = (0 until agentInput.length()).mapNotNull { agentInput.optJSONObject(it) }
+        val answered = items.filter { it.optString("type") == "function_call_output" }.map { it.optString("call_id") }.toSet()
+        val called = items.filter { it.optString("type") == "function_call" }.map { it.optString("call_id") }.toSet()
         val kept = JSONArray()
-        for (i in 0 until agentInput.length()) {
-            val item = agentInput.optJSONObject(i) ?: continue
+        for (item in items) {
             when (item.optString("type")) {
                 "reasoning" -> continue
+                "function_call" -> if (item.optString("call_id") !in answered) continue
                 "function_call_output" -> {
+                    if (item.optString("call_id") !in called) continue
                     val output = item.optString("output")
                     if (output.length > OLD_OUTPUT_CHARS) item.put("output", output.take(OLD_OUTPUT_CHARS) + " … (cut short; its ids still work)")
+                }
+                else -> if (item.optString("role") == "user") {
+                    (item.opt("content") as? String)?.let { item.put("content", withoutOldState(it)) }
                 }
             }
             kept.put(item)
         }
         agentInput = kept
+    }
+
+    /** A shopper's message with its app state replaced by a short note. */
+    private fun withoutOldState(content: String): String {
+        val at = content.indexOf(AgentState.MARKER)
+        val end = content.indexOf(SHOPPER_SAYS, at + 1)
+        if (at < 0 || end < 0) return content
+        return content.take(at) + "(App state at that time; the newest message has the current one.)" + content.substring(end)
     }
 
     /** Has ChatGPT answer [text] and applies its list. Returns whether the list changed, and the answer. */
@@ -864,6 +961,7 @@ class ShoppingSession(
         agentInput = JSONArray()
         work = ShoppingWork.Idle
         add { ChatEntry.FromAssistant(it, GREETING) }
+        agentSeen = entries.last().id
     }
 
     /**
@@ -872,6 +970,11 @@ class ShoppingSession(
      * those carts are emptied first, so their bills show only the list.
      */
     fun fillCarts(driver: PaneDriver, result: BasketResult, siteKeys: List<String>, emptyFirst: Boolean = false) {
+        // The agent asked, and fills them in its own run, so it gets the bills back.
+        pendingFill?.let {
+            it.complete(FillChoice(siteKeys, emptyFirst))
+            return
+        }
         if (work != ShoppingWork.Idle || siteKeys.isEmpty()) return
         job = scope.launch {
             try {
@@ -1742,6 +1845,12 @@ class ShoppingSession(
     companion object {
         const val GREETING = "What do you want to buy? Tell me your list, like \"2 litres milk, a dozen eggs, 1 kg atta and Maggi\"."
         private const val TAG = "OCShop"
+        /** Ends the shopper's words in a message to the agent, after the app's state. */
+        private const val SHOPPER_SAYS = "\n\nShopper: "
+        /** How long fill_carts waits for the shopper to choose the carts before taking it as no. */
+        private const val FILL_WAIT_MS = 10 * 60_000L
+        /** An app message the agent hears of is cut to this. */
+        private const val EVENT_CHARS = 400
         private const val PAGE_LOAD_TIMEOUT_MS = 15_000L
         /** Time for a site turned on from the chat to get its pane. */
         private const val PANE_WAIT_MS = 5_000L

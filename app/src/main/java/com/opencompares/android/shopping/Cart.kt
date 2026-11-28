@@ -311,7 +311,7 @@ data class OrderPlan(val parts: List<OrderPart>) {
 }
 
 /** How the filled carts compare, all charges included. */
-class CartComparison(val carts: List<SiteCart>, private val result: BasketResult) {
+class CartComparison(val carts: List<SiteCart>, val result: BasketResult) {
 
     /** Sites whose cart holds every item the site had, with a bill read. */
     val billed: List<SiteCart> = carts.filter { it.bill != null }
@@ -320,7 +320,7 @@ class CartComparison(val carts: List<SiteCart>, private val result: BasketResult
     val mixed: List<SiteCart> = billed.filter { it.otherItems > 0 }
 
     /** Carts that hold the whole list (as far as it was found) and nothing else, so their bills compare. */
-    private val comparable: List<SiteCart> = billed
+    val comparable: List<SiteCart> = billed
         .filter { it.complete && it.otherItems == 0 && it.items.size == result.items.count { plan -> plan.options.isNotEmpty() } }
         .sortedBy { it.bill!!.toPay }
 

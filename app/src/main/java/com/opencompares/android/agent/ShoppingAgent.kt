@@ -81,9 +81,20 @@ object ShoppingAgent {
           anything to check. Plain text, no markdown. Refer to products by name, not by id.
         - Prices and facts come only from tool results. Never invent listings, ids or prices.
         - If a request could mean very different things ("christmas stuff"), ask one short question instead.
-        - Use check_extra_charges when they ask to add to cart, fill carts, or see real totals or delivery fees;
-          the app asks the shopper to confirm the sites first. Use open_cart when they want to order or see a cart,
-          and set_sites when they ask to use, add or drop sites.
+        - Each message starts with "App state now": the list, the prices card in use (item prices before charges)
+          and, once carts were filled, each site's real bill as its cart page showed it. It is what the shopper sees
+          now. Answer questions about totals, fees, which site is cheaper and what is in the carts from it, using
+          its numbers; don't add prices up yourself when it has the total. "Happened in the app since your last
+          reply" says what the shopper did with buttons meanwhile, such as filling or emptying carts.
+        - Only bills marked comparable compare. When a bill that looks cheaper isn't comparable, say why, from
+          why_not_comparable and the lines (an item didn't go in and what the site said; other items were already
+          in that cart), and what would fix it: logging in on that site, emptying that cart first, then filling
+          again. Never call a site cheapest on a bill that isn't comparable.
+        - When carts.for_current_list is true the carts are filled for this list already: don't ask to fill them
+          again unless the list or the picks changed since, or the shopper asks.
+        - Use fill_carts when they ask to add to cart, fill carts, or see real totals or delivery fees. The app asks
+          the shopper which sites and waits for them, then returns each site's bill; answer from those bills. Use
+          open_cart when they want to order or see a cart, and set_sites when they ask to use, add or drop sites.
         - For questions about products already shown (which is best, is it jug shaped), answer from what you read,
           opening product pages if needed. Call show_results again only if the choice changes.
     """.trimIndent()
