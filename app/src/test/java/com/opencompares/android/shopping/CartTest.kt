@@ -103,6 +103,9 @@ class CartTest {
         assertTrue(s.found)
         assertEquals(2, s.count)
         assertTrue(s.canPlus)
+        assertFalse(s.nowOnly)
+        // An Amazon.in product page that only Amazon Now delivers.
+        assertTrue(CardState.parse(JSONObject("""{"found":false,"count":0,"canAdd":false,"nowOnly":true}""")).nowOnly)
     }
 
     @Test

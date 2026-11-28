@@ -96,7 +96,9 @@ data class CardState(
     /** On a product page whose Add to cart is a bare icon: how it is drawn, which changes once added. */
     val mark: Int? = null,
     /** Where the app must tap with a real finger, for a button a script can't press. */
-    val tap: PageTap? = null
+    val tap: PageTap? = null,
+    /** On an Amazon.in product page: only Amazon Now delivers it, into its own cart, so nothing is pressed. */
+    val nowOnly: Boolean = false
 ) {
     companion object {
         fun parse(json: JSONObject) = CardState(
@@ -107,6 +109,7 @@ data class CardState(
             canPlus = json.optBoolean("canPlus"),
             outOfStock = json.optBoolean("outOfStock"),
             picker = json.optBoolean("picker"),
+            nowOnly = json.optBoolean("nowOnly"),
             badge = if (json.has("badge") && !json.isNull("badge")) json.optInt("badge") else null,
             mark = if (json.has("mark") && !json.isNull("mark")) json.optInt("mark") else null,
             tap = json.optJSONObject("tap")?.let { t ->

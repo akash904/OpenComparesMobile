@@ -101,6 +101,32 @@
     return el.getBoundingClientRect().width > 0 ? (el.innerText || "").trim() : "";
   }
 
+  // True for an Amazon.in card whose add-to-cart form fills the Amazon Now cart (local market,
+  // "Fresh" client) rather than the normal one. On Amazon Now's own pages that is the right cart.
+  function nowOnlyAdd(card) {
+    var forms = card.querySelectorAll("form");
+    for (var i = 0; i < forms.length; i++) if (nowForm(forms[i])) return true;
+    return false;
+  }
+
+  // An Amazon.in add button for the Amazon Now cart: Amazon names it "freshAddToCart…", or it
+  // sits in an Amazon Now form. Never on Amazon Now's own pages.
+  function nowButton(el) {
+    if (!el || !/(^|\.)amazon\.in$/.test(location.hostname) || /^\/tez\//.test(location.pathname)) return false;
+    for (var e = el, up = 0; e && e !== document.body && up < 6; e = e.parentElement, up++) {
+      if (/^fresh/i.test(e.id || "")) return true;
+    }
+    return !!el.closest && nowForm(el.closest("form"));
+  }
+
+  // An Amazon.in form that adds to the Amazon Now cart: it posts to the local market, or its
+  // client is a "Fresh" one. Never on Amazon Now's own pages, where that is the cart wanted.
+  function nowForm(f) {
+    if (!f || !/(^|\.)amazon\.in$/.test(location.hostname) || /^\/tez\//.test(location.pathname)) return false;
+    var client = f.querySelector("input[name=clientName]");
+    return /\/local-market\//.test(f.getAttribute("action") || "") || !!(client && /fresh/i.test(client.value || ""));
+  }
+
   // ADD button inside a card, or null. Real buttons first; otherwise the innermost element
   // reading "ADD", so a wrapper around the whole card is never chosen.
   function addButton(card) {
@@ -518,14 +544,16 @@
     var quickChosen = false, normal = null;
     for (var o = 0; o < radios.length; o++) {
       var rt = visibleText(radios[o]);
-      if (QUICK_RE.test(rt)) quickChosen = quickChosen || radios[o].getAttribute("aria-checked") === "true";
-      else if (!normal && DATED_RE.test(rt)) normal = radios[o];
+      // Amazon also tags each way to buy: "ALM" is Amazon Now (its local market), "NEW" normal delivery.
+      var kind = radios[o].getAttribute("data-csa-c-buying-option-type") || "";
+      if (QUICK_RE.test(rt) || kind === "ALM") quickChosen = quickChosen || radios[o].getAttribute("aria-checked") === "true";
+      else if (!normal && (DATED_RE.test(rt) || kind === "NEW")) normal = radios[o];
     }
     if (quickChosen && normal) {
       press(normal);
       return JSON.stringify({ found: true, live: false, count: 0, canAdd: false, canPlus: false, outOfStock: false, badge: cartBadge() });
     }
-    var toCart = null, goToCart = false;
+    var toCart = null, goToCart = false, sawNow = false;
     var controls = document.body.querySelectorAll("button, [role=button], input[type=submit], input[type=button], div, span, h4");
     for (var n = controls.length - 1; n >= 0; n--) {
       var x = controls[n];
@@ -534,12 +562,25 @@
       var label = isInput ? (x.value || "").trim() : visibleText(x);
       if (!label || label.length > 14 || x.getBoundingClientRect().width === 0) continue;
       if (/^(go to (cart|bag)|added to cart)$/i.test(label)) goToCart = true;
-      else if (!toCart && /^add to (cart|bag)$/i.test(label)) toCart = isInput ? x : submitFor(clickable(x));
+      else if (!toCart && /^add to (cart|bag)$/i.test(label)) {
+        var button = isInput ? x : submitFor(clickable(x));
+        // Amazon Now's own button fills its own cart: use it only on Amazon Now's pages.
+        if (nowButton(x) || nowButton(button)) sawNow = true;
+        else toCart = button;
+      }
     }
     // The icon takes only a real finger, not a press from a script: the app taps it at "tap"
     // (page pixels). Once added it gets a tick, so "mark", how many shapes it draws, changes.
     var icon = !toCart && !goToCart ? cartIconBesideBuyNow() : null;
     if (icon) toCart = icon;
+    // Amazon.in with only Amazon Now on offer: its Add to cart fills the Amazon Now cart, so it
+    // isn't pressed, and the app says why.
+    var nowOnly = !goToCart && !toCart && sawNow && !normal;
+    // Normal delivery is on offer and chosen, but the page still shows Amazon Now's button: it
+    // is still swapping them. Wait for the next read rather than give up.
+    if (!goToCart && !toCart && sawNow && normal) {
+      return JSON.stringify({ found: true, live: false, count: 0, canAdd: false, canPlus: false, outOfStock: false, badge: cartBadge() });
+    }
     var pageLive = live(toCart);
     var tap = null;
     if (args.mode === "pageAdd" && toCart && pageLive && !goToCart) {
@@ -559,7 +600,8 @@
       outOfStock: !toCart && !goToCart && OOS_RE.test((document.body.innerText || "").slice(0, 3000)),
       badge: cartBadge(),
       mark: icon ? icon.querySelectorAll("svg, path, circle").length : null,
-      tap: tap
+      tap: tap,
+      nowOnly: nowOnly
     });
   }
 
@@ -582,8 +624,9 @@
 
   // Amazon cards that offer Amazon Now as well as normal delivery ("One-time purchase") have
   // buttons for Amazon Now only, which fill a separate cart: normal delivery is added from the
-  // product page instead.
-  var quickOnly = /\bone-time purchase\b/i.test(card.innerText || "");
+  // product page instead. So are cards whose only button is Amazon Now's ("delivery within 9
+  // mins"): its form posts to the local-market cart. Not on Amazon Now's own pages (/tez/).
+  var quickOnly = /\bone-time purchase\b/i.test(card.innerText || "") || nowOnlyAdd(card);
   var step = quickOnly ? null : stepper(card);
   var add = step || quickOnly ? null : addButton(card);
   var count = step ? step.count : 0;

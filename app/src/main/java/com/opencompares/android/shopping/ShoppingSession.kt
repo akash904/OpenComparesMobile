@@ -1004,8 +1004,13 @@ class ShoppingSession(
             delay(READ_INTERVAL_MS)
             state = cardAction(driver, site, offer, "page", force = read == MAX_READS - 1)
             if (state != null && state.found && state.live) break
+            if (state?.nowOnly == true) break
         }
         val before = state?.count ?: 0
+        if (state?.nowOnly == true) {
+            if (debugLog) Log.d(TAG, "$site cart: ${offer.name}: Amazon Now only")
+            return AddedItem(item, offer, option.packs, 0, 0, NOW_ONLY_PROBLEM)
+        }
         if (state == null || !state.found) {
             val why = if (state?.outOfStock == true) "Out of stock now." else "No Add to cart button on its page."
             if (debugLog) Log.d(TAG, "$site cart: ${offer.name}: $why")
@@ -1308,6 +1313,7 @@ class ShoppingSession(
         private const val PANE_POLL_MS = 200L
         private const val READ_INTERVAL_MS = 1_500L
         private const val MAX_READS = 8
+        const val NOW_ONLY_PROBLEM = "Only Amazon Now delivers it here, into its own cart, so it wasn't added. Turn on the Amazon Now site to compare it there."
         /** Reads of a cart page's units after its bill, looking for two that agree. */
         private const val UNIT_READS = 4
         /** Fewer linked results than this on a page, and the pane is swiped for more. */
