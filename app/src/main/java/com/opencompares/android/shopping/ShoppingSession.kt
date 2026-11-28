@@ -4,6 +4,7 @@ import android.util.Log
 import android.webkit.WebView
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -70,6 +71,11 @@ sealed interface ChatEntry {
     data class CartCard(override val id: Long, val comparison: CartComparison) : ChatEntry
 }
 
+/** What the app is doing in one site's pane, shown on the pane while a run works there. */
+data class SiteActivity(val text: String, val state: State) {
+    enum class State { Working, Done, NeedsYou }
+}
+
 /** What the assistant is busy with. */
 sealed interface ShoppingWork {
     data object Idle : ShoppingWork
@@ -128,8 +134,18 @@ class ShoppingSession(
 ) {
     val entries = mutableStateListOf<ChatEntry>()
 
-    var work by mutableStateOf<ShoppingWork>(ShoppingWork.Idle)
-        private set
+    private var currentWork by mutableStateOf<ShoppingWork>(ShoppingWork.Idle)
+
+    var work: ShoppingWork
+        get() = currentWork
+        private set(value) {
+            currentWork = value
+            // The panes' captions belong to the run that just ended.
+            if (value == ShoppingWork.Idle) siteActivity.clear()
+        }
+
+    /** Each site's step in the current run, by site key, for its pane. */
+    val siteActivity = mutableStateMapOf<String, SiteActivity>()
 
     /** The current shopping list, as last agreed in the chat. */
     var list by mutableStateOf<List<WantedItem>>(emptyList())
@@ -332,7 +348,10 @@ class ShoppingSession(
                 if (missing.isNotEmpty()) {
                     work = ShoppingWork.Searching(item.name, toSearch.indexOf(item) + 1, toSearch.size)
                     val fetched = coroutineScope {
-                        missing.map { key -> async { key to searchSite(driver, key, item.search) } }.awaitAll()
+                        missing.map { key ->
+                            siteActivity[key] = SiteActivity("Searching for ${item.name}", SiteActivity.State.Working)
+                            async { key to searchSite(driver, key, item.search).also { siteActivity[key] = searched(it) } }
+                        }.awaitAll()
                     }
                     // A login wall is not a result worth keeping; try that site again next time.
                     fetched.forEach { (key, page) ->
@@ -440,7 +459,12 @@ class ShoppingSession(
                 }
                 if (options.isEmpty()) return@mapNotNull null
                 show(site, "waiting")
-                async { fillOne(driver, site, options) { step -> show(site, step) }.also { carts += it } }
+                async {
+                    fillOne(driver, site, options) { step -> show(site, step) }.also {
+                        carts += it
+                        siteActivity[site] = filled(it)
+                    }
+                }
             }
             jobs.awaitAll()
             owned = CartSync.afterFill(owned, carts)
@@ -458,11 +482,35 @@ class ShoppingSession(
         }
     }
 
-    /** Shows each site's step, one line per site, while sites work in their panes at once. */
+    /** What a site's pane says after a search there. */
+    private fun searched(page: PageOffers?): SiteActivity = when {
+        page == null -> SiteActivity("The page didn't load", SiteActivity.State.NeedsYou)
+        page.needsLogin -> SiteActivity("Asks you to log in", SiteActivity.State.NeedsYou)
+        page.needsLocation -> SiteActivity("Needs a delivery address", SiteActivity.State.NeedsYou)
+        page.offers.isEmpty() -> SiteActivity("Nothing found", SiteActivity.State.Done)
+        else -> SiteActivity("Found ${page.offers.size} products", SiteActivity.State.Done)
+    }
+
+    /** What a site's pane says once its cart is filled: what to pay, or that it needs a look. */
+    private fun filled(cart: SiteCart): SiteActivity {
+        val pay = cart.bill?.let { "To pay ${formatRupees(it.toPay)}" }
+        return when {
+            cart.problem == null && cart.complete && pay != null -> SiteActivity(pay, SiteActivity.State.Done)
+            pay != null -> SiteActivity("$pay, not everything added", SiteActivity.State.NeedsYou)
+            else -> SiteActivity("Needs a look", SiteActivity.State.NeedsYou)
+        }
+    }
+
+    /**
+     * Shows each site's step, one line per site, while sites work in their panes at once,
+     * and on each site's pane.
+     */
     private fun progressShower(driver: PaneDriver, title: String): (String, String) -> Unit {
         val progress = LinkedHashMap<String, String>()
         return { site, step ->
             progress[driver.siteName(site)] = step
+            siteActivity[site] = if (step == DONE_STEP) SiteActivity("Done", SiteActivity.State.Done)
+            else SiteActivity(step.replaceFirstChar { it.uppercase() }, SiteActivity.State.Working)
             work = ShoppingWork.Carting(
                 siteName = "",
                 step = progress.entries.joinToString("\n") { (n, st) -> "$n: $st" },
@@ -506,7 +554,13 @@ class ShoppingSession(
         try {
             siteKeys.map { site ->
                 show(site, "waiting")
-                async { clearCart(driver, site) { step -> show(site, step) }.also { done += it } }
+                async {
+                    clearCart(driver, site) { step -> show(site, step) }.also {
+                        done += it
+                        siteActivity[site] = if (it.problem == null && it.left == 0) SiteActivity("Emptied", SiteActivity.State.Done)
+                        else SiteActivity("${it.left} items left", SiteActivity.State.NeedsYou)
+                    }
+                }
             }.awaitAll()
             report(title)
         } catch (e: CancellationException) {

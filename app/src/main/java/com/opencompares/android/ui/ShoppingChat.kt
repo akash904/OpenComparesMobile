@@ -104,6 +104,12 @@ fun ShoppingChat(
     onAutoMode: (on: Boolean, emptyFirst: Boolean) -> Unit,
     /** Whether the fill dialog starts with "Empty these carts first" ticked. */
     fillEmptyFirst: Boolean,
+    /** A short panel under the live sites while the app works in them: the latest messages and progress only. */
+    compact: Boolean = false,
+    /** Opens the whole chat from the compact panel. */
+    onShowChat: () -> Unit = {},
+    /** Goes back to watching the sites while the app works in them; null when there is nothing to watch. */
+    onWatch: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     /** Shown under the greeting: the shopper's sites and delivery location. */
     sitesCard: @Composable () -> Unit = {}
@@ -176,6 +182,22 @@ fun ShoppingChat(
     // Surface also stops touches reaching the panes underneath.
     Surface(modifier = modifier, color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize().imePadding()) {
+            if (compact) {
+                HorizontalDivider()
+                Row(
+                    Modifier.fillMaxWidth().clickable(onClick = onShowChat).padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Watching the sites work",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text("Show the chat", style = MaterialTheme.typography.labelLarge)
+                    Icon(Icons.Filled.ExpandLess, contentDescription = null, modifier = Modifier.size(20.dp))
+                }
+            }
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -225,7 +247,7 @@ fun ShoppingChat(
                     }
                 }
                 if (work != ShoppingWork.Idle) {
-                    item(key = "work") { WorkRow(work, onStop = session::stop) }
+                    item(key = "work") { WorkRow(work, onStop = session::stop, compact = compact, onWatch = onWatch) }
                 }
                 // Quick replies from the assistant's latest answer, until the shopper writes again.
                 val suggestions = session.entries
@@ -235,6 +257,8 @@ fun ShoppingChat(
                     item(key = "suggestions") { QuickReplies(suggestions, onSend) }
                 }
             }
+            // Watching: the panel is only the latest messages and progress.
+            if (compact) return@Column
             HorizontalDivider()
             if (session.list.isNotEmpty()) {
                 ListBar(
@@ -503,14 +527,18 @@ private fun chooseMessage(plan: ItemPlan, option: ItemOption, similar: Boolean, 
     else "Choose $product for ${plan.item.name}, and find it on every site"
 }
 
+/**
+ * What the app is doing, with Stop. [compact] leaves out each site's step, which its pane
+ * shows; [onWatch] offers to show the sites working.
+ */
 @Composable
-private fun WorkRow(work: ShoppingWork, onStop: () -> Unit) {
+private fun WorkRow(work: ShoppingWork, onStop: () -> Unit, compact: Boolean = false, onWatch: (() -> Unit)? = null) {
     val text = when (work) {
         ShoppingWork.Thinking -> "Reading your list…"
         is ShoppingWork.Searching -> "Searching every site for ${work.itemName} (${work.number} of ${work.total})…"
         ShoppingWork.Matching -> "ChatGPT is matching products across sites…"
         is ShoppingWork.Carting -> if (work.siteName.isEmpty()) {
-            "${work.title} (${work.number} of ${work.total} done)\n${work.step}"
+            "${work.title} (${work.number} of ${work.total} done)" + if (compact) "" else "\n${work.step}"
         } else {
             "${work.siteName}: ${work.step}" + if (work.number > 0) " (${work.number} of ${work.total})…" else "…"
         }
@@ -520,6 +548,7 @@ private fun WorkRow(work: ShoppingWork, onStop: () -> Unit) {
         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
         Spacer(Modifier.width(10.dp))
         Text(text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        onWatch?.let { TextButton(onClick = it) { Text("Watch") } }
         if (work is ShoppingWork.Searching || work == ShoppingWork.Matching || work is ShoppingWork.Carting) {
             TextButton(onClick = onStop) { Text("Stop") }
         }

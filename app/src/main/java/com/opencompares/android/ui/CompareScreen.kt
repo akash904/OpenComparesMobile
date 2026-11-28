@@ -56,6 +56,8 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -311,19 +313,31 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
             )
         }
     ) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize()) {
-            Column(Modifier.fillMaxSize()) {
-                SearchBar(
-                    query = viewModel.query,
-                    onQueryChange = { viewModel.query = it },
-                    onSearch = runSearch,
-                    onOpenSettings = { showSettings = true }
-                )
+        // While the app searches or fills carts in the panes, the chat shrinks to a panel at the
+        // bottom and the sites show above it, live, so the shopper can watch the work. Opening the
+        // chat keeps it open for the rest of that run.
+        val work = viewModel.shopping.work
+        val paneWork = work is ShoppingWork.Searching || work == ShoppingWork.Matching || work is ShoppingWork.Carting
+        var watchClosed by remember { mutableStateOf(false) }
+        LaunchedEffect(paneWork) { if (!paneWork) watchClosed = false }
+        val watching = showChat && paneWork && !watchClosed && viewModel.fullScreenPane == null
 
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
-                )
+        BoxWithConstraints(Modifier.padding(padding).fillMaxSize()) {
+            val panelHeight = (maxHeight * WATCH_PANEL_SHARE).coerceAtLeast(WATCH_PANEL_MIN)
+            Column(Modifier.fillMaxSize().padding(bottom = if (watching) panelHeight else 0.dp)) {
+                if (!watching) {
+                    SearchBar(
+                        query = viewModel.query,
+                        onQueryChange = { viewModel.query = it },
+                        onSearch = runSearch,
+                        onOpenSettings = { showSettings = true }
+                    )
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+                    )
+                }
 
                 val fullScreenProvider = viewModel.fullScreenPane?.let { key ->
                     viewModel.visibleProviders.firstOrNull { it.key == key }
@@ -355,7 +369,8 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                         store = store,
                         scrollState = gridScrollState,
                         scrollChain = gridScrollChain,
-                        onRequestLocation = requestLocation
+                        onRequestLocation = requestLocation,
+                        fitAll = watching
                     )
                 }
                 setupSite?.let { key ->
@@ -430,7 +445,15 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                     autoEmptyFirst = viewModel.autoEmptyFirst,
                     onAutoMode = viewModel::setAutoMode,
                     fillEmptyFirst = viewModel.fillEmptyFirst,
-                    modifier = Modifier.fillMaxSize(),
+                    compact = watching,
+                    onShowChat = { watchClosed = true },
+                    onWatch = if (paneWork && !watching) {
+                        { watchClosed = false }
+                    } else null,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(animateDpAsState(if (watching) panelHeight else maxHeight, label = "chat height").value),
                     sitesCard = sitesCard
                 )
             }
@@ -474,9 +497,14 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
     }
 }
 
+/** The share of the screen the chat keeps while the shopper watches the sites work, and its least height. */
+private const val WATCH_PANEL_SHARE = 0.32f
+private val WATCH_PANEL_MIN = 180.dp
+
 /**
  * A plain (non-lazy) grid: every selected pane stays composed so its WebView keeps
- * its page, scroll position and login while off screen.
+ * its page, scroll position and login while off screen. With [fitAll], the panes share
+ * the space so every site is in view at once, as while the shopper watches a run.
  */
 @Composable
 private fun MarketplaceGrid(
@@ -485,47 +513,60 @@ private fun MarketplaceGrid(
     store: PaneWebViewStore,
     scrollState: androidx.compose.foundation.ScrollState,
     scrollChain: ScrollChainTarget,
-    onRequestLocation: () -> Unit
+    onRequestLocation: () -> Unit,
+    fitAll: Boolean = false
 ) {
     val columns = settings.gridColumns
-    Row(Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .verticalScroll(scrollState)
-                .padding(start = 8.dp, top = 4.dp, bottom = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            viewModel.visibleProviders.chunked(columns).forEach { rowProviders ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    rowProviders.forEach { provider ->
-                        key(provider.key) {
-                            MarketplacePane(
-                                provider = provider,
-                                pane = viewModel.pane(provider),
-                                isFullscreen = false,
-                                store = store,
-                                viewModel = viewModel,
-                                scrollChain = scrollChain,
-                                modifier = Modifier.weight(1f).height(settings.gridHeightDp.dp)
-                            )
+    val rows = (viewModel.visibleProviders.size + columns - 1) / columns
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val paneHeight = if (fitAll && rows > 0) {
+            ((maxHeight - 8.dp - 4.dp * (rows - 1)) / rows).coerceAtLeast(MIN_FIT_PANE)
+        } else settings.gridHeightDp.dp
+        Row(Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .verticalScroll(scrollState)
+                    .padding(start = 8.dp, top = 4.dp, bottom = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                viewModel.visibleProviders.chunked(columns).forEach { rowProviders ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        rowProviders.forEach { provider ->
+                            key(provider.key) {
+                                MarketplacePane(
+                                    provider = provider,
+                                    pane = viewModel.pane(provider),
+                                    isFullscreen = false,
+                                    store = store,
+                                    viewModel = viewModel,
+                                    scrollChain = scrollChain,
+                                    modifier = Modifier.weight(1f).height(paneHeight),
+                                    activity = viewModel.shopping.siteActivity[provider.key]
+                                )
+                            }
                         }
+                        // Keep a short last row's panes the same width as full rows.
+                        repeat(columns - rowProviders.size) { Spacer(Modifier.weight(1f)) }
                     }
-                    // Keep a short last row's panes the same width as full rows.
-                    repeat(columns - rowProviders.size) { Spacer(Modifier.weight(1f)) }
+                }
+                if (!fitAll) {
+                    Spacer(Modifier.height(4.dp))
+                    LocationFooter(addressText = viewModel.addressText, onRequestLocation = onRequestLocation)
                 }
             }
-            Spacer(Modifier.height(4.dp))
-            LocationFooter(addressText = viewModel.addressText, onRequestLocation = onRequestLocation)
+            // Always-available scroll handle; see GridScrollbar.
+            GridScrollbar(scrollState)
         }
-        // Always-available scroll handle; see GridScrollbar.
-        GridScrollbar(scrollState)
     }
 }
+
+/** Panes get no shorter than this when they share the screen, so a site's page is still readable. */
+private val MIN_FIT_PANE = 140.dp
 
 @Composable
 private fun ZoomControls(zoom: Int, onZoomOut: () -> Unit, onZoomIn: () -> Unit) {

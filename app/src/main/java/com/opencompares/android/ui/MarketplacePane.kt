@@ -3,6 +3,13 @@ package com.opencompares.android.ui
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Fullscreen
@@ -24,6 +32,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -43,6 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -57,6 +67,7 @@ import com.opencompares.android.PaneWebViewHost
 import com.opencompares.android.PaneWebViewStore
 import com.opencompares.android.Provider
 import com.opencompares.android.ScrollChainTarget
+import com.opencompares.android.shopping.SiteActivity
 
 /**
  * One marketplace: a header with navigation controls above its WebView.
@@ -70,7 +81,9 @@ fun MarketplacePane(
     store: PaneWebViewStore,
     viewModel: CompareViewModel,
     scrollChain: ScrollChainTarget?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** What a shopping run is doing in this pane right now, if anything. */
+    activity: SiteActivity? = null
 ) {
     val key = provider.key
     // Only refers to the view model and the key, so it never goes stale.
@@ -91,8 +104,23 @@ fun MarketplacePane(
         viewModel.refreshStatus(key, store)
     }
 
+    // While a run works here: an outline that pulses while busy, green once done, red if it needs the shopper.
+    val outline: Color? = when (activity?.state) {
+        null -> null
+        SiteActivity.State.Working -> {
+            val pulse by rememberInfiniteTransition(label = "busy").animateFloat(
+                initialValue = 0.3f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+                label = "busy outline"
+            )
+            MaterialTheme.colorScheme.primary.copy(alpha = pulse)
+        }
+        SiteActivity.State.Done -> DONE_GREEN
+        SiteActivity.State.NeedsYou -> MaterialTheme.colorScheme.error
+    }
     Card(
-        modifier = modifier,
+        modifier = modifier.then(if (outline != null) Modifier.border(2.dp, outline, CardDefaults.shape) else Modifier),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(Modifier.fillMaxSize()) {
@@ -108,6 +136,8 @@ fun MarketplacePane(
                 onReload = { viewModel.reload(key) },
                 onToggleDesktop = { viewModel.toggleDesktop(key) }
             )
+
+            activity?.let { ActivityStrip(it) }
 
             // Thin loading bar; the spacer keeps the WebView from jumping when it hides.
             if (pane.loading) {
@@ -145,6 +175,36 @@ fun MarketplacePane(
                 }
             }
         }
+    }
+}
+
+private val DONE_GREEN = Color(0xFF2E7D32)
+
+/** One line under a pane's header saying what the app is doing there. */
+@Composable
+private fun ActivityStrip(activity: SiteActivity) {
+    val (background, foreground) = when (activity.state) {
+        SiteActivity.State.Working -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        SiteActivity.State.Done -> DONE_GREEN.copy(alpha = 0.15f) to DONE_GREEN
+        SiteActivity.State.NeedsYou -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+    }
+    Row(
+        Modifier.fillMaxWidth().background(background).padding(horizontal = 8.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        when (activity.state) {
+            SiteActivity.State.Working -> CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = foreground)
+            SiteActivity.State.Done -> Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = foreground, modifier = Modifier.size(14.dp))
+            SiteActivity.State.NeedsYou -> Icon(Icons.Filled.ErrorOutline, contentDescription = null, tint = foreground, modifier = Modifier.size(14.dp))
+        }
+        Spacer(Modifier.size(6.dp))
+        Text(
+            activity.text,
+            style = MaterialTheme.typography.labelMedium,
+            color = foreground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
