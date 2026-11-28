@@ -266,7 +266,9 @@ class ShoppingSession(
             return
         }
         when (action) {
-            AssistantAction.None -> Unit
+            // Prices were shown for the old list: show them for the new one. Saved results are
+            // reused, so only added or changed items are searched.
+            AssistantAction.None -> if (changed && lastResult != null) searchAll(driver)
             // A changed list was just shown.
             AssistantAction.ShowList -> if (!changed) add { ChatEntry.ListCard(it, list, full = true) }
             AssistantAction.Search -> searchAll(driver)
@@ -379,7 +381,7 @@ class ShoppingSession(
             val reused = items.size - toSearch.size
             val reusedNote = when {
                 reused == 0 -> null
-                toSearch.isEmpty() -> "Nothing changed that needed a new search, so these are the prices read earlier."
+                toSearch.isEmpty() -> "No new search was needed: these are the prices read earlier, for your list as it is now."
                 else -> "Searched again only for ${toSearch.joinToString { it.name }}; the other $reused reused earlier results."
             }
             add {
