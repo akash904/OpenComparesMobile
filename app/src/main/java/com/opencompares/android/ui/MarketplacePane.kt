@@ -9,6 +9,10 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -91,7 +95,9 @@ fun MarketplacePane(
     /** One slim line for the name and [activity] and no buttons, for the strip of panes the shopper watches. */
     slimHeader: Boolean = false,
     /** Back to the shopping chat; full screen, where this header is the only bar. */
-    onOpenChat: (() -> Unit)? = null
+    onOpenChat: (() -> Unit)? = null,
+    /** Compares this site's cart with the other sites, in the chat; shown once the cart has items. */
+    onCompareCart: (() -> Unit)? = null
 ) {
     val key = provider.key
     // Only refers to the view model and the key, so it never goes stale.
@@ -111,6 +117,17 @@ fun MarketplacePane(
         kotlinx.coroutines.delay(2_500)
         viewModel.refreshStatus(key, store)
     }
+    // A shopper adding to the cart on the site rarely loads a page: look at its cart icon now and
+    // then, for the cart chip, while the app isn't working in this pane itself.
+    if (onCompareCart != null && activity == null) {
+        LaunchedEffect(key, pane.instanceId) {
+            while (true) {
+                kotlinx.coroutines.delay(CART_LOOK_MS)
+                viewModel.refreshStatus(key, store)
+            }
+        }
+    }
+    val inCart = viewModel.siteStatus[key]?.cartCount?.takeIf { it > 0 }
 
     // While a run works here: an outline that pulses while busy, green once done, red if it needs the shopper.
     val outline: Color? = when (activity?.state) {
@@ -153,6 +170,8 @@ fun MarketplacePane(
                     onZoomIn = viewModel::zoomIn
                 )
                 activity?.let { ActivityStrip(it) }
+                // The cart filled here by hand, one tap from being compared with the other sites.
+                if (activity == null && inCart != null && onCompareCart != null) CartStrip(inCart, onCompareCart)
             }
 
             // Thin loading bar; the spacer keeps the WebView from jumping when it hides.
@@ -195,6 +214,39 @@ fun MarketplacePane(
 }
 
 private val DONE_GREEN = Color(0xFF2E7D32)
+
+/** How often a pane the shopper may be shopping in has its cart icon looked at (ms). */
+private const val CART_LOOK_MS = 5_000L
+
+/** Under a pane's header while its cart has items: how many, and a tap to compare it with the other sites. */
+@Composable
+private fun CartStrip(inCart: Int, onCompare: () -> Unit) {
+    val foreground = MaterialTheme.colorScheme.onPrimaryContainer
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.primaryContainer)
+            .clickable(onClickLabel = "Compare this cart on the other sites", onClick = onCompare)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(Icons.Filled.ShoppingCart, contentDescription = null, tint = foreground, modifier = Modifier.size(14.dp))
+        Spacer(Modifier.size(6.dp))
+        Text(
+            "$inCart in cart",
+            style = MaterialTheme.typography.labelMedium,
+            color = foreground,
+            maxLines = 1,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            "Compare",
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+            color = foreground,
+            maxLines = 1
+        )
+    }
+}
 
 /**
  * One line saying what the app is doing in a pane, under its header. With [siteName] it is

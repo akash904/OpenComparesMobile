@@ -88,6 +88,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -99,6 +100,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.opencompares.android.AppLocation
 import com.opencompares.android.CompareViewModel
 import com.opencompares.android.GridScrollbar
+import com.opencompares.android.Provider
 import com.opencompares.android.PaneWebViewStore
 import com.opencompares.android.R
 import com.opencompares.android.ScrollChainTarget
@@ -211,7 +213,6 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
 
     var showSettings by remember { mutableStateOf(false) }
     var showChatGpt by remember { mutableStateOf(false) }
-    var showPrices by rememberSaveable { mutableStateOf(false) }
     // The app opens on the shopping chat; the sites are one tap away underneath it.
     var showChat by rememberSaveable { mutableStateOf(true) }
     var confirmReset by remember { mutableStateOf(false) }
@@ -328,13 +329,15 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
         }
     }
 
+    // A cart filled on a site, from its chip: back to the chat, which compares it with the others.
+    val compareCart: (Provider) -> Unit = { provider ->
+        viewModel.exitFullscreen()
+        showChat = true
+        viewModel.sendShopping(store, "Compare my ${provider.displayName} cart with the other sites")
+    }
+
     val chatGptViewModel: ChatGptViewModel = viewModel()
     val chatGptState by chatGptViewModel.state.collectAsStateWithLifecycle()
-    val runSearch: () -> Unit = {
-        viewModel.search()
-        focusManager.clearFocus()
-        keyboardController?.hide()
-    }
 
     Scaffold(
         topBar = {
@@ -459,14 +462,7 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                 // A site full screen has only its own header; the grid has this one bar.
                 if (!watching && fullScreenProvider == null) {
                     SitesBar(
-                        query = viewModel.query,
-                        onQueryChange = { viewModel.query = it },
-                        onSearch = runSearch,
                         onOpenChat = { showChat = true },
-                        onReadPrices = {
-                            showPrices = true
-                            viewModel.openPrices(store)
-                        },
                         onOpenSettings = { showSettings = true },
                         onChatGpt = { showChatGpt = true },
                         zoom = viewModel.globalZoom,
@@ -489,7 +485,8 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                             .weight(1f)
                             .fillMaxWidth()
                             .padding(horizontal = 4.dp, vertical = 2.dp),
-                        onOpenChat = { showChat = true }
+                        onOpenChat = { showChat = true },
+                        onCompareCart = { compareCart(fullScreenProvider) }
                     )
 
                     viewModel.visibleProviders.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -504,7 +501,8 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                         store = store,
                         scrollState = gridScrollState,
                         scrollChain = gridScrollChain,
-                        onRequestLocation = requestLocation
+                        onRequestLocation = requestLocation,
+                        compareCart = compareCart
                     )
                 }
                 setupSite?.let { key ->
@@ -605,27 +603,6 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                 )
             }
         }
-    }
-
-    if (showPrices) {
-        PricesSheet(
-            results = viewModel.priceResults,
-            reading = viewModel.readingPrices,
-            providers = viewModel.providers,
-            comparison = viewModel.comparison,
-            chatGptSignedIn = (chatGptState as? AccountState.SignedIn)?.hasPlanUsage == true,
-            onRefresh = { viewModel.readPrices(store) },
-            onCompare = viewModel::compareWithChatGpt,
-            onSignIn = {
-                showPrices = false
-                showChatGpt = true
-            },
-            onOpenOffer = { key, url ->
-                viewModel.openOffer(key, url)
-                showPrices = false
-            },
-            onDismiss = { showPrices = false }
-        )
     }
 
     if (showChatGpt) {
@@ -729,7 +706,9 @@ private fun MarketplaceGrid(
     store: PaneWebViewStore,
     scrollState: androidx.compose.foundation.ScrollState,
     scrollChain: ScrollChainTarget,
-    onRequestLocation: () -> Unit
+    onRequestLocation: () -> Unit,
+    /** Compares a site's cart, filled there by hand, with the other sites in the chat. */
+    compareCart: (Provider) -> Unit
 ) {
     val columns = settings.gridColumns
     Row(Modifier.fillMaxSize()) {
@@ -756,7 +735,8 @@ private fun MarketplaceGrid(
                                 viewModel = viewModel,
                                 scrollChain = scrollChain,
                                 modifier = Modifier.weight(1f).height(settings.gridHeightDp.dp),
-                                activity = viewModel.shopping.siteActivity[provider.key]
+                                activity = viewModel.shopping.siteActivity[provider.key],
+                                onCompareCart = { compareCart(provider) }
                             )
                         }
                     }
@@ -773,16 +753,13 @@ private fun MarketplaceGrid(
 }
 
 /**
- * The one bar over the grid of sites: back to the chat, search every site, read prices, and a
- * menu for the rest (sites, ChatGPT account, page size).
+ * The one bar over the grid of sites, where the shopper shops on the sites themselves: back to
+ * the chat, and a menu for the rest (sites, ChatGPT account, page size). Searching and comparing
+ * are the chat's: one way to search.
  */
 @Composable
 private fun SitesBar(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    onSearch: () -> Unit,
     onOpenChat: () -> Unit,
-    onReadPrices: () -> Unit,
     onOpenSettings: () -> Unit,
     onChatGpt: () -> Unit,
     zoom: Int,
@@ -800,18 +777,15 @@ private fun SitesBar(
     ) {
         CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
             ScreenSwitchButton(label = "Chat", icon = Icons.AutoMirrored.Filled.Chat, onClick = onOpenChat)
-            CompactSearchField(
-                value = query,
-                onValueChange = onQueryChange,
-                placeholder = "Search all sites",
-                onSearch = onSearch,
-                modifier = Modifier.weight(1f).padding(horizontal = 4.dp)
-            )
-            IconButton(onClick = onSearch, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Filled.Search, contentDescription = "Search", tint = tint, modifier = Modifier.size(20.dp))
-            }
-            IconButton(onClick = onReadPrices, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Filled.LocalOffer, contentDescription = "Read prices", tint = tint, modifier = Modifier.size(20.dp))
+            Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                Text("Shop on the sites", style = MaterialTheme.typography.titleSmall, color = tint, maxLines = 1)
+                Text(
+                    "Fill a cart, then tap Compare on it",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tint.copy(alpha = 0.8f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             Box {
                 IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(36.dp)) {
@@ -862,39 +836,3 @@ private fun ScreenSwitchButton(label: String, icon: ImageVector, onClick: () -> 
     }
 }
 
-@Composable
-private fun CompactSearchField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    placeholder: String,
-    onSearch: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val shape = RoundedCornerShape(8.dp)
-    BasicTextField(
-        value = value,
-        onValueChange = onValueChange,
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-        textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface),
-        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-        modifier = modifier
-            .height(32.dp)
-            .background(MaterialTheme.colorScheme.surface, shape)
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), shape)
-            .padding(horizontal = 8.dp),
-        decorationBox = { innerTextField ->
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
-                if (value.isEmpty()) {
-                    Text(
-                        placeholder,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                innerTextField()
-            }
-        }
-    )
-}

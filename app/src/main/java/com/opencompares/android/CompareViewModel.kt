@@ -20,10 +20,6 @@ import com.opencompares.android.data.DeliveryPlace
 import com.opencompares.android.data.SettingsRepository
 import com.opencompares.android.chatgpt.ChatGptAccount
 import com.opencompares.android.chatgpt.SiwcApiException
-import com.opencompares.android.prices.Comparison
-import com.opencompares.android.prices.ComparisonFormatException
-import com.opencompares.android.prices.ComparisonParser
-import com.opencompares.android.prices.ComparisonPrompts
 import com.opencompares.android.prices.Offer
 import com.opencompares.android.prices.PaneReadResult
 import com.opencompares.android.prices.PriceReader
@@ -130,14 +126,6 @@ sealed interface PlaceLookup {
     data class Failed(val message: String) : PlaceLookup
 }
 
-/** Progress of a ChatGPT comparison of the prices read from the panes. */
-sealed interface ComparisonState {
-    data object Idle : ComparisonState
-    data object Running : ComparisonState
-    data class Done(val comparison: Comparison) : ComparisonState
-    data class Failed(val message: String, val signInNeeded: Boolean = false) : ComparisonState
-}
-
 class CompareViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = SettingsRepository(application)
@@ -155,8 +143,6 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
         providers.filter { it.key in selected }
     }
 
-    var query by mutableStateOf("")
-
     /** The zoom shown in the top bar. Zoom buttons apply it to every pane, or the fullscreen one. */
     var globalZoom by mutableIntStateOf(50)
         private set
@@ -172,22 +158,7 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
 
     private val priceReader = PriceReader(application)
 
-    /** Latest prices read from the panes, in pane order. Empty until the first read. */
-    var priceResults by mutableStateOf<List<PaneReadResult>>(emptyList())
-        private set
-
-    var readingPrices by mutableStateOf(false)
-        private set
-
     private val chatGpt = ChatGptAccount.get(application)
-
-    /** The latest comparison of [priceResults]; reset whenever prices are read again. */
-    var comparison by mutableStateOf<ComparisonState>(ComparisonState.Idle)
-        private set
-
-    private var compareJob: Job? = null
-
-    private var lastReadAtMillis = 0L
 
     /** The shopping chat on the landing screen. */
     val shopping = ShoppingSession(
@@ -463,67 +434,6 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /**
-     * Opening the prices sheet reads the panes afresh, unless a comparison of a recent
-     * read is running or finished, which closing and reopening the sheet should not throw away.
-     */
-    fun openPrices(store: PaneWebViewStore) {
-        val recent = System.currentTimeMillis() - lastReadAtMillis < KEEP_COMPARISON_MS
-        if (recent && (comparison is ComparisonState.Running || comparison is ComparisonState.Done)) return
-        readPrices(store)
-    }
-
-    /** Reads product cards from every visible pane, on the device, without any AI. */
-    fun readPrices(store: PaneWebViewStore) {
-        if (readingPrices) return
-        readingPrices = true
-        compareJob?.cancel()
-        comparison = ComparisonState.Idle
-        val views = visibleProviders.associate { p ->
-            // A crashed pane has no usable page.
-            p.key to store.view(p.key)?.takeUnless { pane(p).error?.kind == PaneError.Kind.Crashed }
-        }
-        viewModelScope.launch {
-            try {
-                priceResults = priceReader.readAll(views)
-                lastReadAtMillis = System.currentTimeMillis()
-            } finally {
-                readingPrices = false
-            }
-        }
-    }
-
-    /**
-     * Asks ChatGPT, on the user's plan, which listings are the same product. The model only
-     * groups them; best value is worked out here from the prices the app read itself.
-     */
-    fun compareWithChatGpt() {
-        if (comparison is ComparisonState.Running || readingPrices) return
-        val pages = priceResults.filterIsInstance<PaneReadResult.Read>().map { it.page }.filter { it.offers.isNotEmpty() }
-        if (pages.size < 2) {
-            comparison = ComparisonState.Failed("Prices from at least two sites are needed. Search, then read prices again.")
-            return
-        }
-        val prompt = ComparisonPrompts.build(query.trim(), pages) { key ->
-            providers.firstOrNull { it.key == key }?.displayName ?: key
-        }
-        comparison = ComparisonState.Running
-        compareJob = viewModelScope.launch {
-            comparison = try {
-                ComparisonState.Done(ComparisonParser.parse(chatGpt.ask(prompt.instructions, prompt.input), prompt))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: SiwcApiException) {
-                ComparisonState.Failed(e.userMessage, signInNeeded = e.requiresSignIn)
-            } catch (e: ComparisonFormatException) {
-                ComparisonState.Failed("ChatGPT's answer couldn't be read. Try again.")
-            } catch (e: Exception) {
-                ComparisonState.Failed(e.message ?: "The comparison failed. Try again.")
-            }
-        }
-    }
-
-    /** Shows a product's page in its own pane. Only web links are followed. */
     /** Shows [url] in [key]'s pane; [fullScreen] shows that pane over the whole screen. */
     fun openOffer(key: String, url: String, fullScreen: Boolean = false) {
         if (!url.startsWith("https://") && !url.startsWith("http://")) return
@@ -570,13 +480,7 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
         panes[key] = change(panes[key] ?: PaneState.initial(provider))
     }
 
-    // Search and navigation
-
-    fun search() {
-        val q = query.trim()
-        if (q.isEmpty()) return
-        visibleProviders.forEach { p -> updatePane(p.key) { it.navigate(p.buildUrl(q)) } }
-    }
+    // Navigation
 
     fun goHome(key: String) {
         val provider = providers.firstOrNull { it.key == key } ?: return
@@ -658,9 +562,5 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
                 .joinToString(", ")
                 .ifEmpty { null }
         }
-    }
-
-    private companion object {
-        const val KEEP_COMPARISON_MS = 5 * 60 * 1000L
     }
 }
