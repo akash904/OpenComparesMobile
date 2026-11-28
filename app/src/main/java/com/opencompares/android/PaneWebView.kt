@@ -48,6 +48,15 @@ class PaneWebView(context: Context) : ScrollChainingWebView(context) {
 
     /** Zoom the next finished page should get. */
     var targetZoom = 50
+
+    /** The CSS viewport width for [targetZoom] at this view's width; pages read it through [ViewportBridge]. */
+    @Volatile
+    var viewportWidth = 0
+        private set
+
+    fun updateViewportWidth() {
+        viewportWidth = cssViewportWidth(this, targetZoom)
+    }
     var systemUserAgent: String = ""
     var isDestroyed = false
         private set
@@ -164,6 +173,7 @@ private fun applyPaneState(wv: PaneWebView, provider: Provider, pane: PaneState)
     if (wv.settings.userAgentString != ua) wv.settings.userAgentString = ua
 
     wv.targetZoom = pane.zoom
+    wv.updateViewportWidth()
     var navigated = false
     if (wv.appliedNavId != pane.navId) {
         wv.appliedNavId = pane.navId
@@ -310,10 +320,16 @@ private fun createPaneWebView(
     // Keep the initial scale at 100; zoom works by widening the CSS viewport instead.
     setInitialScale(100)
     addJavascriptInterface(LocationBridge(), LocationBridge.NAME)
-    // Before any page script runs, so sites that ask for location while loading get it.
-    // Older WebViews fall back to installing it when a page finishes loading.
+    addJavascriptInterface(ViewportBridge(this), ViewportBridge.NAME)
+    // Before any page script runs, so sites that ask for location while loading get it, and
+    // pages draw at the pane's zoom from the start instead of at full size until they finish.
+    // Older WebViews fall back to both when a page finishes loading.
     if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
         WebViewCompat.addDocumentStartJavaScript(this, GEO_SHIM, setOf("*"))
+        WebViewCompat.addDocumentStartJavaScript(this, VIEWPORT_SHIM, setOf("*"))
+    }
+    addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+        if (right - left != oldRight - oldLeft) updateViewportWidth()
     }
 
     // New panes start where the pane last was, e.g. after a crash recovery.
@@ -322,6 +338,7 @@ private fun createPaneWebView(
     appliedBackId = pane.backId
     targetZoom = pane.zoom
     appliedZoom = pane.zoom
+    updateViewportWidth()
     loadUrl(pane.currentUrl)
 }
 
@@ -338,6 +355,16 @@ class LocationBridge {
 
     companion object {
         const val NAME = "androidGeo"
+    }
+}
+
+/** Gives a pane's pages the viewport width for its zoom, for [VIEWPORT_SHIM]. */
+private class ViewportBridge(private val view: PaneWebView) {
+    @JavascriptInterface
+    fun width(): Int = view.viewportWidth
+
+    companion object {
+        const val NAME = "ocPane"
     }
 }
 
@@ -389,9 +416,45 @@ private val GEO_SHIM = """
     })();
 """.trimIndent()
 
+/**
+ * Keeps the page's viewport at the pane's zoom from its first paint. Sites ship their own
+ * width=device-width tag, which would draw the page at full size in the small pane until
+ * [pageSetupScript] ran when it finished loading; this rewrites the tag as soon as the site
+ * adds or changes it. Only the top page: frames have no viewport of their own.
+ */
+private val VIEWPORT_SHIM = """
+    (function () {
+      try {
+        if (window.__ocViewportInstalled || window.top !== window || !window.${ViewportBridge.NAME}) return;
+        window.__ocViewportInstalled = true;
+        // pageSetupScript updates this when the shopper zooms.
+        if (!(window.__ocViewportWidth > 0)) window.__ocViewportWidth = window.${ViewportBridge.NAME}.width();
+        var fix = function () {
+          var width = window.__ocViewportWidth;
+          if (!(width > 0)) return;
+          var content = "width=" + width + ", initial-scale=1.0";
+          var metas = document.querySelectorAll("meta[name=viewport]");
+          if (!metas.length) {
+            if (!document.head) return;
+            var m = document.createElement("meta");
+            m.setAttribute("name", "viewport");
+            document.head.appendChild(m);
+            metas = [m];
+          }
+          for (var i = 0; i < metas.length; i++) {
+            if (metas[i].getAttribute("content") !== content) metas[i].setAttribute("content", content);
+          }
+        };
+        new MutationObserver(fix).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ["content"] });
+        fix();
+      } catch (e) {}
+    })();
+""".trimIndent()
+
 /** Sets the viewport width for the pane's zoom, and installs [GEO_SHIM] if it isn't yet. */
 private fun pageSetupScript(cssWidth: Int): String = """
     (function(){
+      window.__ocViewportWidth = $cssWidth;
       var m=document.querySelector('meta[name=\x76\x69\x65\x77\x70\x6f\x72\x74]');
       if(!m){m=document.createElement('meta');m.setAttribute('name','viewport');document.head.appendChild(m);}
       m.setAttribute('content','width=' + $cssWidth + ', initial-scale=1.0');
