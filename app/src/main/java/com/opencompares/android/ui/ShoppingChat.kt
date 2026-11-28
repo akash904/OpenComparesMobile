@@ -738,6 +738,17 @@ private fun ItemRows(
         Hint("Not found on ${missingOn.joinToString { siteName(it) }}")
     }
     if (plan.options.isEmpty() && plan.loginNeeded.isEmpty()) Hint("Not found on any site.")
+    // The agent's shortlist: other good choices, from any site. Choosing one makes it that site's pick.
+    if (plan.alternatives.isNotEmpty()) {
+        Text("Also good:", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 4.dp))
+        plan.alternatives.forEach { option ->
+            OptionRow(
+                option, isCheapest = false, siteName(option.providerKey), onOpenOffer,
+                chooseLabel = "Choose", onChoose = onChoose?.let { { it(plan, option, false) } }
+            )
+        }
+        Hint("Not counted in the totals until you choose one.")
+    }
     if (plan.similar.isNotEmpty()) {
         Text(
             if (plan.options.isEmpty()) "Similar, not exactly what you asked for:" else "Similar on other sites:",
@@ -799,6 +810,10 @@ private fun OptionRow(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
+            // Why the shopping agent picked it.
+            option.reason?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
         }
         Spacer(Modifier.width(8.dp))
         Column(horizontalAlignment = Alignment.End) {

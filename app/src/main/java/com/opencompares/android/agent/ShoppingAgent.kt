@@ -67,7 +67,10 @@ object ShoppingAgent {
           shopper asks which is best, open the likeliest few with product_details and read them: at most about 6
           product pages per item.
         - Then call show_results with the whole list: for each item, the best listing on each site (one per site at
-          most, or none where nothing fits) with a short reason, and a note on how they compare.
+          most, or none where nothing fits) with a short reason; then up to 3 alternatives, other listings that also
+          fit well, from any site including the same one, best first, each with a reason (a bigger pack, a cheaper
+          brand, better rated); and a note on how they compare. Never list a listing that doesn't fit as an
+          alternative.
         - After show_results, reply in 2 to 4 short sentences: what you picked and why, the close alternatives, and
           anything to check. Plain text, no markdown. Refer to products by name, not by id.
         - Prices and facts come only from tool results. Never invent listings, ids or prices.
@@ -109,6 +112,8 @@ object ShoppingAgent {
             "want" to JSONObject().put("type", JSONArray().put("string").put("null")).put("description", "Size of one unit, like 1 kg or 500 ml, or null"),
             "count" to JSONObject().put("type", "integer").put("description", "How many of those units, usually 1"),
             "picks" to JSONObject().put("type", "array").put("items", pick).put("description", "The best listing on each site, at most one per site"),
+            "alternatives" to JSONObject().put("type", "array").put("items", pick)
+                .put("description", "Up to 3 other listings that also fit well, from any site, best first; not the picks"),
             "note" to string("How the picks compare, or what to check; may be empty")
         )
         schema("items" to JSONObject().put("type", "array").put("items", item))
@@ -152,8 +157,16 @@ object ShoppingAgent {
         listOfNotNull(o.info, "out of stock".takeIf { !o.inStock }).joinToString(" · ").ifEmpty { "-" }
     ).joinToString(" | ")
 
-    /** One item of show_results: what is wanted, its picks by site, and the note to show. */
-    data class Chosen(val item: WantedItem, val picks: List<Pair<Listing, String>>, val note: String?)
+    /** One item of show_results: what is wanted, its picks by site, other good choices, and the note to show. */
+    data class Chosen(
+        val item: WantedItem,
+        val picks: List<Pair<Listing, String>>,
+        val note: String?,
+        val alternatives: List<Pair<Listing, String>> = emptyList()
+    )
+
+    /** Alternatives shown per item at most. */
+    const val MAX_ALTERNATIVES = 3
 
     /**
      * Reads show_results. Unknown ids are dropped, as is a second pick on the same site; items
@@ -177,21 +190,31 @@ object ShoppingAgent {
                 if (picks.any { it.first.site == listing.site }) continue
                 picks += listing to p.optString("reason").trim().take(120)
             }
-            Chosen(WantedItem(name, search, want, count, id), picks, o.optString("note").trim().take(300).ifEmpty { null })
+            // Other good choices: real ids only, never a pick again, no repeats.
+            val alternatives = mutableListOf<Pair<Listing, String>>()
+            val others = o.optJSONArray("alternatives") ?: JSONArray()
+            for (j in 0 until others.length()) {
+                if (alternatives.size >= MAX_ALTERNATIVES) break
+                val p = others.optJSONObject(j) ?: continue
+                val listing = book[p.optString("id")] ?: continue
+                if (picks.any { it.first.id == listing.id } || alternatives.any { it.first.id == listing.id }) continue
+                alternatives += listing to p.optString("reason").trim().take(120)
+            }
+            Chosen(WantedItem(name, search, want, count, id), picks, o.optString("note").trim().take(300).ifEmpty { null }, alternatives)
         }
         return chosen to next
     }
 
     /** The picks as the app's usual results: each item's options by site, cheapest first. */
     fun result(chosen: List<Chosen>, siteKeys: List<String>, siteName: (String) -> String): BasketResult {
+        fun option(item: WantedItem, listing: Listing, reason: String): ItemOption {
+            val (packs, more) = packsFor(item, listing.offer)
+            return ItemOption(listing.site, listing.offer, packs, more, reason.ifEmpty { null })
+        }
         val plans = chosen.map { c ->
-            val options = c.picks.map { (listing, _) ->
-                val (packs, more) = packsFor(c.item, listing.offer)
-                ItemOption(listing.site, listing.offer, packs, more)
-            }.sortedBy { it.cost }
-            val reasons = c.picks.filter { it.second.isNotEmpty() }.joinToString("; ") { (l, r) -> "${siteName(l.site)}: $r" }
-            val note = listOfNotNull(c.note, reasons.ifEmpty { null }).joinToString("\n").ifEmpty { null }
-            ItemPlan(c.item, options, note)
+            val options = c.picks.map { (listing, reason) -> option(c.item, listing, reason) }.sortedBy { it.cost }
+            val alternatives = c.alternatives.map { (listing, reason) -> option(c.item, listing, reason) }
+            ItemPlan(c.item, options, c.note, alternatives = alternatives)
         }
         val used = siteKeys.filter { site -> plans.any { p -> p.options.any { it.providerKey == site } } }
         return BasketResult(plans, used.ifEmpty { siteKeys })

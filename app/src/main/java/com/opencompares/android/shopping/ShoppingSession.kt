@@ -236,6 +236,9 @@ class ShoppingSession(
     /** The agent's whole conversation, tool calls and results included (nothing is stored at OpenAI). */
     private var agentInput = JSONArray()
 
+    /** The prices card the agent showed in the current run, if any. */
+    private var shownCard: Long? = null
+
     /** One pane, one thing at a time: the agent may search two sites at once, never one site twice. */
     private val paneLocks = HashMap<String, Mutex>()
 
@@ -345,6 +348,7 @@ class ShoppingSession(
         val sites = AssistantPrompts.sites(on.map(driver::siteName), (driver.allSites - on.toSet()).map(driver::siteName))
         compactAgentInput()
         agentInput.put(JSONObject().put("role", "user").put("content", "$sites\n\nShopper: $text"))
+        shownCard = null
         var shown: BasketResult? = null
         val walls = HashSet<String>()
         val tools = listOf(
@@ -472,11 +476,15 @@ class ShoppingSession(
         list = chosen.map { it.item }
         lastResult = result
         hasResults = true
+        // A second call in the same run changes the card it showed, rather than adding another.
+        shownCard?.let { old -> entries.removeAll { it.id == old } }
+        shownCard = nextId
         add { ChatEntry.ResultCard(it, result, walls.map(driver::siteName), emptyList()) }
-        val summary = JSONObject()
-            .put("shown", chosen.size)
-            .put("items without a pick", JSONArray(chosen.filter { it.picks.isEmpty() }.map { it.item.name }))
-        return result to summary.toString()
+        val missing = chosen.filter { it.picks.isEmpty() }.map { it.item.name }
+        val summary = "Shown to the shopper as a prices card: ${chosen.size} item${if (chosen.size == 1) "" else "s"}" +
+            (if (missing.isEmpty()) "" else ", nothing picked for ${missing.joinToString()}") +
+            ". Now reply to the shopper. Call show_results again only if the choice changes."
+        return result to summary
     }
 
     /** check_extra_charges: the app asks the shopper which carts to fill, as its own button does. */

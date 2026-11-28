@@ -66,10 +66,35 @@ class ShoppingAgentTest {
         val plan = result.items.single()
         // Cheapest first: Flipkart's 5 kg at ₹399, then Amazon's 10 kg at ₹506.
         assertEquals(listOf("flipkart", "amazon"), plan.options.map { it.providerKey })
-        assertTrue(plan.note!!.startsWith("Mini Mogra left out"))
-        assertTrue(plan.note!!.contains("Flipkart: Mogra, whole grain"))
+        assertEquals("Mini Mogra left out", plan.note)
+        assertEquals("Mogra, whole grain", plan.options.first { it.providerKey == "flipkart" }.reason)
         // A site with no pick isn't part of the result.
         assertEquals(setOf("flipkart", "amazon"), result.sites.map { it.providerKey }.toSet())
+    }
+
+    @Test
+    fun alternativesAreAShortlistFromAnySiteButNeverAPickAgain() {
+        val book = ListingBook()
+        val pick = book.idFor("flipkart", mogra, "basmati")
+        val sameSite = book.idFor("flipkart", daawat, "basmati")
+        val other = book.idFor("amazon", mini, "basmati")
+        val extra1 = book.idFor("amazon", offer("Lal Qilla Basmati", 600.0, "5 kg"), "basmati")
+        val extra2 = book.idFor("amazon", offer("Fortune Basmati", 300.0, "1 kg"), "basmati")
+        val args = JSONObject(
+            """{"items":[{"name":"Basmati rice","search":"basmati rice","want":null,"count":1,
+               "picks":[{"id":"$pick","reason":"best"}],
+               "alternatives":[{"id":"$pick","reason":"again"},{"id":"$sameSite","reason":"cheaper, same site"},{"id":"L77","reason":"made up"},
+                 {"id":"$other","reason":"bigger"},{"id":"$sameSite","reason":"twice"},{"id":"$extra1","reason":"well rated"},{"id":"$extra2","reason":"one too many"}],
+               "note":""}]}"""
+        )
+        val (chosen, _) = ShoppingAgent.parseResults(args, book, emptyList(), 1)
+        assertEquals(listOf(sameSite, other, extra1), chosen.single().alternatives.map { it.first.id })
+
+        val plan = ShoppingAgent.result(chosen, listOf("flipkart", "amazon")) { it }.items.single()
+        // Only the pick counts: the shortlist stays out of totals and carts until chosen.
+        assertEquals(listOf("flipkart"), plan.options.map { it.providerKey })
+        assertEquals(listOf("flipkart", "amazon", "amazon"), plan.alternatives.map { it.providerKey })
+        assertEquals("cheaper, same site", plan.alternatives[0].reason)
     }
 
     @Test

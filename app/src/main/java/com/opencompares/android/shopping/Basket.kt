@@ -122,7 +122,9 @@ data class ItemOption(
     val offer: Offer,
     val packs: Int,
     /** The packs add up to half as much again as wanted or more, like 2 kg for 1 kg. */
-    val moreThanWanted: Boolean = false
+    val moreThanWanted: Boolean = false,
+    /** Why the shopping agent picked it, in a few words; null when nobody said. */
+    val reason: String? = null
 ) {
     val cost: Double get() = offer.price * packs
 
@@ -169,7 +171,12 @@ data class ItemPlan(
     /** Sites that showed a login page instead of results for this item. */
     val loginNeeded: List<String> = emptyList(),
     /** Close but not the same, on sites without the item itself. Not counted in totals. */
-    val similar: List<ItemOption> = emptyList()
+    val similar: List<ItemOption> = emptyList(),
+    /**
+     * Other good choices the shopping agent shortlisted, on any site, the same site as a pick
+     * included, best first. Not counted in totals or put in carts until chosen.
+     */
+    val alternatives: List<ItemOption> = emptyList()
 ) {
     val cheapest: ItemOption? get() = options.firstOrNull()
 
