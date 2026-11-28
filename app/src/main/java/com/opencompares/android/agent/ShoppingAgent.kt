@@ -144,6 +144,14 @@ object ShoppingAgent {
           each cart held when last read, with read_minutes_ago.
         - Items the shopper put in a cart themselves (added_by_shopper) are theirs: never take them out or empty that
           cart unless the shopper asked. apply_plan already keeps them and won't add the same item twice.
+        - When the shopper asks to compare a cart they filled on a site ("compare my Zepto cart"), call update_list
+          with from_cart set to that site. Search every other site that is on for each item (the same product and
+          pack, else the closest equal one), then show_results with each cart_listing_id as that site's pick, and
+          recommend by the totals with charges: is moving worth it, or is the cart fine where it is. Don't touch
+          that cart.
+        - When the shopper decides to move items to another site, call apply_plan with sites set to that site and
+          take_out the same items from the cart they came from; the app asks them to confirm each line. Move only
+          what they said to move.
         - When a site needs the shopper (a login page, an address, "may want you to log in"), use
           open_site_for_login once for it: the app puts a button in the chat for them to open that site when they
           choose. Carry on with the other sites, and say in your reply that the button is there.
@@ -184,7 +192,10 @@ object ShoppingAgent {
             "avoid" to strings("What the shopper ruled out"),
             "open" to strings("Details they haven't given that change which product is right")
         )
-        schema("items" to JSONObject().put("type", "array").put("items", item).put("description", "The whole list as it is now"))
+        schema(
+            "items" to JSONObject().put("type", "array").put("items", item).put("description", "The whole list as it is now"),
+            "from_cart" to string("A site's name to make the list what that site's cart holds, as when comparing a cart the shopper filled; empty otherwise")
+        )
     }
 
     val askShopperParams = schema(

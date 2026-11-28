@@ -328,7 +328,8 @@ fun ShoppingChat(
                             before = entry.before,
                             now = entry.now,
                             busy = work != ShoppingWork.Idle,
-                            onShowCart = { onShowCart(entry.providerKey) }
+                            onShowCart = { onShowCart(entry.providerKey) },
+                            onCompare = { onSend("Compare my ${siteName(entry.providerKey)} cart with the other sites") }
                         )
                         is ChatEntry.SiteNeedsYou -> Column {
                             Hint("${siteName(entry.providerKey)} asked to log in, so its prices may be missing or not yours.")
@@ -339,7 +340,11 @@ fun ShoppingChat(
                         is ChatEntry.CartContentsCard -> CartContentsView(
                             contents = entry.contents,
                             siteName = siteName(entry.contents.providerKey),
-                            onOpenCart = onOpenCart
+                            onOpenCart = onOpenCart,
+                            // Only a cart with something in it, and not while the app works.
+                            onCompare = if (entry.contents.lines.isNotEmpty() && work == ShoppingWork.Idle) {
+                                { onSend("Compare my ${siteName(entry.contents.providerKey)} cart with the other sites") }
+                            } else null
                         )
                     }
                 }
@@ -837,7 +842,10 @@ private fun WithCharges(
             .minByOrNull { it.second.total }
         Text(
             "$name's delivery and other charges aren't known yet: no bill of it read lately." +
-                (known?.let { (s, f) -> " ${siteName(s.providerKey)} comes to about ${formatRupees(f.total)} with its charges (bill read ${readWhen(f.fromMillis)})." } ?: ""),
+                (known?.let { (s, f) ->
+                    " ${siteName(s.providerKey)} comes to about ${formatRupees(f.total)} with its charges (bill read ${readWhen(f.fromMillis)}" +
+                        (if (f.fresh) ")." else "; fees change by the hour, so it may differ now).")
+                } ?: ""),
             style = MaterialTheme.typography.bodySmall
         )
         if (known != null && onRecheckFees != null) {

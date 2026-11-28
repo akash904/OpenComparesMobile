@@ -86,6 +86,23 @@ object CartPlanner {
         }
     }
 
+    /**
+     * A cart's lines as list items, for comparing a cart the shopper filled on the site: each
+     * named as a shopper would search for it ("Aashirvaad Shudh Chakki Atta", without the
+     * site's "| No Maida" or "(100% Atta, …)"), with its pack size and how many are in the cart.
+     * Ids run from [firstId].
+     */
+    fun itemsFrom(lines: List<CartLine>, firstId: Int): List<WantedItem> = lines.mapIndexed { i, line ->
+        val name = shortName(line.name.split('|', '(', ',').first().trim().ifEmpty { line.name }, 60)
+        WantedItem(
+            name = name,
+            search = name.removeSuffix("…"),
+            want = (line.size?.let { PACK_RE.find(it) } ?: PACK_RE.find(line.name))?.value?.lowercase(Locale.ROOT),
+            count = line.count,
+            id = firstId + i
+        )
+    }.distinctBy { it.name.lowercase(Locale.ROOT) }
+
     /** A cart line as a listing, so the cart script can find it on the cart page by name. */
     fun offerOf(line: CartLine): Offer = Offer(
         name = line.name,
@@ -106,6 +123,9 @@ object CartPlanner {
         .filter { it.length >= 3 && it !in FILLER }
         .map { if (it.length > 4 && it.endsWith("es")) it.dropLast(2) else if (it.length > 3 && it.endsWith("s")) it.dropLast(1) else it }
         .toSet()
+
+    /** A pack size in a line's size or name: "5 kg", "500 ml", "30 pcs". */
+    private val PACK_RE = Regex("""\d+(\.\d+)?\s*(kg|g|gm|gms|ml|l|ltr|litre|pcs|pieces|pc)\b""", RegexOption.IGNORE_CASE)
 
     private val FILLER = setOf(
         "the", "and", "with", "for", "pack", "packs", "fresh", "pure", "premium", "best", "new", "pcs", "piece", "pieces",

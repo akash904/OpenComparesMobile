@@ -521,7 +521,7 @@ private fun SiteBill(
  * to read that cart line by line.
  */
 @Composable
-fun CartChangedCard(siteName: String, before: Int, now: Int, busy: Boolean, onShowCart: () -> Unit) {
+fun CartChangedCard(siteName: String, before: Int, now: Int, busy: Boolean, onShowCart: () -> Unit, onCompare: () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -533,15 +533,16 @@ fun CartChangedCard(siteName: String, before: Int, now: Int, busy: Boolean, onSh
             "Your $siteName cart changed: $before → $now",
             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
         )
-        Hint("You changed it on $siteName. The app can read what's in it now; nothing is added or removed.")
+        Hint("You changed it on $siteName. The app can read what's in it, or check whether other sites sell the same for less; your cart stays as it is.")
         Spacer(Modifier.height(6.dp))
-        OutlinedButton(onClick = onShowCart, enabled = !busy) { Text("See what's in it") }
+        Button(onClick = onCompare, enabled = !busy) { Text("Compare this cart on other sites") }
+        TextButton(onClick = onShowCart, enabled = !busy) { Text("Just see what's in it") }
     }
 }
 
 /** What a site's cart holds, line by line, with who put each line in and its bill. */
 @Composable
-fun CartContentsView(contents: CartContents, siteName: String, onOpenCart: (String) -> Unit) {
+fun CartContentsView(contents: CartContents, siteName: String, onOpenCart: (String) -> Unit, onCompare: (() -> Unit)? = null) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -586,6 +587,10 @@ fun CartContentsView(contents: CartContents, siteName: String, onOpenCart: (Stri
                     Text(formatRupees(it), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = 8.dp))
                 }
             }
+        }
+        if (onCompare != null) {
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = onCompare) { Text("Compare this cart on other sites") }
         }
         Spacer(Modifier.height(4.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {

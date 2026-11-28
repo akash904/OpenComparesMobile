@@ -620,9 +620,13 @@ class ShoppingSession(
         val tools = listOf(
             AgentTool(
                 "update_list",
-                "Sets the shopping list as it is now, with what the shopper said about each item. Shown to them as their list.",
+                "Sets the shopping list as it is now, with what the shopper said about each item. Shown to them as their list. " +
+                    "With from_cart, the list becomes that site's cart instead, and items is ignored.",
                 ShoppingAgent.updateListParams
-            ) { args -> agentUpdateList(args) },
+            ) { args ->
+                val fromCart = args.optString("from_cart").trim()
+                if (fromCart.isNotEmpty()) agentListFromCart(driver, fromCart) else agentUpdateList(args)
+            },
             AgentTool(
                 "ask_shopper",
                 "Asks the shopper one short question, with likely answers as buttons. Ends your turn; their answer is the next message.",
@@ -769,12 +773,20 @@ class ShoppingSession(
      * again now. The card updates, and the chat says so only if the fees changed.
      */
     private suspend fun refreshStaleFees(driver: PaneDriver, result: BasketResult) {
-        val site = result.recommended?.providerKey ?: result.bestSingleSite?.providerKey ?: return
-        val goods = result.sites.firstOrNull { it.providerKey == site }?.subtotal ?: return
-        if (chargesFor(site, goods)?.fresh == true) return
-        val inCart = cartContents[site]?.units ?: runCatching { driver.cartCount(site) }.getOrNull() ?: 0
-        if (inCart <= 0) return
-        refreshFees(driver, site, quiet = true)
+        val headline = result.recommended?.providerKey ?: result.bestSingleSite?.providerKey ?: return
+        // With the headline site's fees unknown, the card shows the best total that is known instead:
+        // that site's fees should be today's too.
+        val stand = if (chargesFor(headline, result.sites.firstOrNull { it.providerKey == headline }?.subtotal ?: 0.0) != null) null
+        else result.sites.filter { it.complete && it.found.isNotEmpty() && it.providerKey != headline }
+            .mapNotNull { s -> chargesFor(s.providerKey, s.subtotal)?.let { s.providerKey to it.total } }
+            .minByOrNull { it.second }?.first
+        for (site in listOfNotNull(headline, stand)) {
+            val goods = result.sites.firstOrNull { it.providerKey == site }?.subtotal ?: continue
+            if (chargesFor(site, goods)?.fresh == true) continue
+            val inCart = cartContents[site]?.units ?: runCatching { driver.cartCount(site) }.getOrNull() ?: 0
+            if (inCart <= 0) continue
+            refreshFees(driver, site, quiet = true)
+        }
     }
 
     /** What one agent run has done so far, for its tools. */
@@ -798,6 +810,53 @@ class ShoppingSession(
     }
 
     /** update_list: the list as the agent now has it, shown as the list card with what changed. */
+    /**
+     * update_list with from_cart: the list becomes what that site's cart holds, read now if not
+     * read already, and each line becomes a listing of that site with an id, to be its pick: the
+     * very product in the cart, so filling that site later adds nothing.
+     */
+    private suspend fun agentListFromCart(driver: PaneDriver, siteName: String): String {
+        val site = siteKey(driver, driver.siteKeys, siteName)
+            ?: return JSONObject().put("error", "No site that is on is called $siteName.").toString()
+        val contents = cartContents[site] ?: run {
+            driver.showAllPanes()
+            lockOf(site).withLock { readContents(driver, site) }
+        } ?: return JSONObject().put("error", "${driver.siteName(site)}'s cart couldn't be read.").toString()
+        if (contents.lines.isEmpty()) return JSONObject().put("error", "${driver.siteName(site)}'s cart is empty.").toString()
+        // An item already on the list keeps its id, so the list card shows it as kept, not swapped.
+        val items = CartPlanner.itemsFrom(contents.lines, nextItemId).map { item ->
+            list.firstOrNull { it.name.equals(item.name, ignoreCase = true) }?.let { item.copy(id = it.id) } ?: item
+        }
+        nextItemId += contents.lines.size
+        val diff = ListDiff.between(list, items)
+        add { ChatEntry.ListCard(it, items, diff.takeIf { list.isNotEmpty() }, full = true) }
+        list = items
+        val out = JSONArray()
+        contents.lines.forEach { line ->
+            val item = items.firstOrNull { it.name == CartPlanner.itemsFrom(listOf(line), 0).single().name } ?: return@forEach
+            val price = contents.unitPrice(line) ?: line.shownPrice ?: 0.0
+            val offer = CartPlanner.offerOf(line).copy(price = price)
+            out.put(
+                JSONObject()
+                    .put("item", item.name)
+                    .put("pack", item.want ?: JSONObject.NULL)
+                    .put("count", line.count)
+                    .put("cart_listing_id", book.idFor(site, offer, "${driver.siteName(site)} cart"))
+                    .put("product_in_cart", line.name)
+                    .put("price_each", AgentState.rupees(price))
+            )
+        }
+        return JSONObject()
+            .put("list_from_cart", driver.siteName(site))
+            .put("items", out)
+            .put(
+                "note",
+                "The list is now ${driver.siteName(site)}'s cart. In show_results use each cart_listing_id as the " +
+                    "${driver.siteName(site)} pick, so its cart stays as it is. Search the other sites for each item (the same " +
+                    "product and pack, else the closest equal one) before showing results, and recommend by the totals with charges."
+            ).toString()
+    }
+
     private fun agentUpdateList(args: JSONObject): String {
         val (items, next) = ShoppingAgent.parseList(args, list, nextItemId)
         nextItemId = next

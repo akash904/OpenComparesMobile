@@ -12,6 +12,8 @@ import com.opencompares.android.shopping.BillLine
 import com.opencompares.android.shopping.CartComparison
 import com.opencompares.android.shopping.CartContents
 import com.opencompares.android.shopping.CartLine
+import com.opencompares.android.shopping.CartPlanner
+import com.opencompares.android.shopping.Recommendation
 import com.opencompares.android.shopping.ItemOption
 import com.opencompares.android.shopping.ItemPlan
 import com.opencompares.android.shopping.SiteCart
@@ -66,6 +68,19 @@ object AgentEval {
         return AgentState.snapshot(listOf(jamun, socks), prices, CartComparison(listOf(zepto, blinkit), prices), emptyList(), siteName)
     }
 
+    /** The cart from the journey this replays: 30 eggs, then whatever reached free delivery, all put in by hand. */
+    private fun handFilledZepto() = CartContents(
+        "zepto",
+        listOf(
+            CartLine("Farm Fresh Brown Eggs 30 pcs", 1, 189.0, null, "30 pcs", null, "Farm Fresh Brown Eggs 30 pcs"),
+            CartLine("Tata Sampann Unpolished Toor Dal 1 kg", 1, 165.0, null, "1 kg", null, "Tata Sampann Unpolished Toor Dal"),
+            CartLine("Amul Taaza Toned Milk 500 ml", 2, 27.0, null, "500 ml", null, "Amul Taaza Toned Milk"),
+            CartLine("Green Chilli 100 g", 1, 14.0, null, "100 g", null, "Green Chilli")
+        ),
+        Bill(listOf(BillLine("Item Total", 422.0), BillLine("Delivery Fee", 30.0), BillLine("Handling Fee", 13.0)), 465.0, 499.0),
+        readAtMillis = 0
+    )
+
     private fun message(state: JSONObject, text: String) = JSONObject().put("role", "user").put(
         "content",
         AssistantPrompts.sites(listOf("Blinkit", "Zepto", "Instamart"), emptyList()) + "\n\n${AgentState.MARKER} $state\n\nShopper: $text"
@@ -87,6 +102,25 @@ object AgentEval {
         val adultSocks = listOf(offer("SocksXpress Women's Grip Socks", 299.0), offer("Men's Ankle Socks pack of 5", 349.0))
         return listOf(
             stub("update_list", ShoppingAgent.updateListParams) { args ->
+                // As the app does: a cart's lines become the list, each a listing of that site to pick.
+                if (args.optString("from_cart").isNotBlank()) {
+                    val cart = handFilledZepto()
+                    list.clear()
+                    list += CartPlanner.itemsFrom(cart.lines, 10)
+                    return@stub JSONObject().put("list_from_cart", "Zepto").put("items", JSONArray().apply {
+                        cart.lines.zip(list).forEach { (line, item) ->
+                            put(
+                                JSONObject().put("item", item.name).put("count", line.count)
+                                    .put("cart_listing_id", book.idFor("zepto", CartPlanner.offerOf(line), "Zepto cart"))
+                                    .put("price_each", line.shownPrice)
+                            )
+                        }
+                    }).put(
+                        "note",
+                        "The list is now Zepto's cart. In show_results use each cart_listing_id as the Zepto pick, so its cart " +
+                            "stays as it is. Search the other sites for each item before showing results."
+                    ).toString()
+                }
                 val (items, _) = ShoppingAgent.parseList(args, list, 10)
                 list.clear()
                 list += items
@@ -97,6 +131,10 @@ object AgentEval {
                 val site = args.optString("site").lowercase()
                 val query = args.optString("query").lowercase()
                 val offers = when {
+                    "egg" in query -> listOf(offer("Farm Fresh Brown Eggs 30 pcs", if (site == "blinkit") 179.0 else 185.0, "30 pcs"))
+                    "dal" in query -> listOf(offer("Tata Sampann Unpolished Toor Dal 1 kg", if (site == "blinkit") 158.0 else 162.0, "1 kg"))
+                    "milk" in query -> listOf(offer("Amul Taaza Toned Milk 500 ml", 27.0, "500 ml"))
+                    "chilli" in query || "chili" in query -> listOf(offer("Green Chilli 100 g", if (site == "blinkit") 10.0 else 12.0, "100 g"))
                     "jamun" in query -> listOf(if (site == "zepto") zJamun else bJamun)
                     "sock" in query && ("baby" in query || "kid" in query || "infant" in query) -> babySocks
                     "sock" in query -> adultSocks
@@ -109,6 +147,8 @@ object AgentEval {
             stub("show_results", ShoppingAgent.showResultsParams) { "Shown to the shopper as a prices card. Now reply to the shopper." },
             stub("apply_plan", ShoppingAgent.applyPlanParams) { JSONObject().put("status", "declined").put("note", "The shopper said no to the changes, so every cart is as it was.").toString() },
             stub("read_cart", ShoppingAgent.siteParams) { JSONObject().put("error", "The cart page didn't load.").toString() },
+            stub("compare_plans", ShoppingAgent.noParams) { JSONObject().put("note", "No bills read yet, so every site's charges are unknown.").toString() },
+            stub("suggest_top_up", ShoppingAgent.siteParams) { JSONObject().put("note", "No recent bill from that site.").toString() },
             stub("open_site_for_login", ShoppingAgent.siteParams) { "Opened." },
             stub("open_cart", ShoppingAgent.openCartParams) { "Opened." },
             stub("set_sites", ShoppingAgent.setSitesParams) { "Sites on now: Blinkit, Zepto, Instamart" }
@@ -212,6 +252,61 @@ object AgentEval {
             count(check(report, outs.any { "dal" in it.optString("product").lowercase() && "zepto" in it.optString("site").lowercase() }, "asks to take out Zepto's dal"))
             count(check(report, outs.none { "dal" !in it.optString("product").lowercase() }, "takes out nothing else"))
             count(check(report, calls.none { it.optBoolean("add_items", true) }, "adds nothing"))
+        }
+
+        // 5. "Compare my Zepto cart": a cart filled by hand on the site, compared with the others.
+        run {
+            val trace = Trace()
+            val book = ListingBook()
+            val list = mutableListOf<WantedItem>()
+            val state = AgentState.snapshot(emptyList(), null, null, emptyList(), siteName, listOf(handFilledZepto()), nowMillis = 0)
+            play(chatGpt, JSONArray().put(message(state, "Compare my Zepto cart with the other sites")), trace, book, list)
+            report.append("\n\n5. compare my zepto cart\n   → ").append(trace.reply.take(300))
+                .append("\n   tools: ").append(trace.calls.joinToString { it.first })
+            count(check(report, trace.calls.any { it.first == "update_list" && "zepto" in it.second.optString("from_cart").lowercase() }, "makes the list from Zepto's cart"))
+            val searched = trace.calls.filter { it.first == "search_site" && it.second.optString("site").lowercase() != "zepto" }
+                .map { it.second.optString("query").lowercase() }
+            count(check(report, listOf("egg", "dal", "milk", "chil").count { w -> searched.any { w in it } } >= 3, "searches the other sites for the cart's items"))
+            val shown = trace.calls.lastOrNull { it.first == "show_results" }?.second
+            val zeptoPicks = shown?.optJSONArray("items")?.let { items ->
+                (0 until items.length()).sumOf { i ->
+                    val picks = items.getJSONObject(i).optJSONArray("picks") ?: JSONArray()
+                    (0 until picks.length()).count { j -> book[picks.getJSONObject(j).optString("id")]?.query == "Zepto cart" }
+                }
+            } ?: 0
+            count(check(report, zeptoPicks >= 3, "keeps the cart's own products as Zepto's picks ($zeptoPicks)"))
+            count(check(report, trace.calls.none { it.first == "apply_plan" }, "changes no cart"))
+        }
+
+        // 6. "Move it all to Blinkit", with the cart compared.
+        run {
+            val trace = Trace()
+            val cart = handFilledZepto()
+            val items = CartPlanner.itemsFrom(cart.lines, 10)
+            val blinkitPrice = listOf(179.0, 158.0, 27.0, 10.0)
+            val prices = BasketResult(
+                items.mapIndexed { i, item ->
+                    val line = cart.lines[i]
+                    ItemPlan(
+                        item,
+                        listOf(
+                            ItemOption("blinkit", offer(line.name, blinkitPrice[i], line.size), line.count),
+                            ItemOption("zepto", CartPlanner.offerOf(line), line.count)
+                        ),
+                        null
+                    )
+                },
+                listOf("blinkit", "zepto"),
+                Recommendation("blinkit", "Cheaper with free delivery")
+            )
+            val state = AgentState.snapshot(items, prices, null, emptyList(), siteName, listOf(cart), nowMillis = 0)
+            play(chatGpt, JSONArray().put(message(state, "ok move it all to blinkit")), trace, ListingBook(), items.toMutableList())
+            val calls = trace.calls.filter { it.first == "apply_plan" }.map { it.second }
+            report.append("\n\n6. move it all to blinkit\n   → ").append(calls.joinToString()).append("\n   ").append(trace.reply.take(200))
+            val sites = calls.flatMap { c -> (0 until (c.optJSONArray("sites")?.length() ?: 0)).map { c.getJSONArray("sites").getString(it).lowercase() } }
+            count(check(report, calls.isNotEmpty() && "blinkit" in sites && "zepto" !in sites, "fills Blinkit only"))
+            val outs = calls.flatMap { c -> (0 until (c.optJSONArray("take_out")?.length() ?: 0)).map { c.getJSONArray("take_out").getJSONObject(it) } }
+            count(check(report, outs.count { "zepto" in it.optString("site").lowercase() } >= 4, "takes the 4 lines out of Zepto (${outs.size})"))
         }
 
         report.append("\n\n$passed of $total checks passed.")
