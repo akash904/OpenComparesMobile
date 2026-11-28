@@ -62,7 +62,7 @@ fun CartConfirmDialog(
     var emptyFirst by remember { mutableStateOf(emptyFirstAtStart) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Price with charges") },
+        title = { Text("Check extra charges") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(

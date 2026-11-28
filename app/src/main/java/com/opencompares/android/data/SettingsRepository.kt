@@ -50,7 +50,7 @@ data class AppSettings(
     val autoMode: Boolean = false,
     /** In auto mode, empty each cart before filling it. */
     val autoEmptyFirst: Boolean = false,
-    /** The last choice in Price with charges: empty the carts before filling them. */
+    /** The last choice in Check extra charges: empty the carts before filling them. */
     val fillEmptyFirst: Boolean = false
 ) {
     companion object {

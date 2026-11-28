@@ -269,7 +269,7 @@ fun ShoppingChat(
             HorizontalDivider()
             if (session.list.isNotEmpty()) {
                 // The newest prices, if they are for the list as it is now and some site has items:
-                // then the bar offers Price with charges, so the button never scrolls out of reach.
+                // then the bar offers Check extra charges, so the button never scrolls out of reach.
                 val current = (session.entries.lastOrNull { it is ChatEntry.ResultCard } as? ChatEntry.ResultCard)?.result
                     ?.takeIf { r -> r.items.map { it.item } == session.list && r.sites.any { it.found.isNotEmpty() } }
                 ListBar(
@@ -506,14 +506,7 @@ private fun ListBar(
                 }
             }
             if (onCheckTotals != null) {
-                Button(
-                    onClick = onCheckTotals,
-                    enabled = canSearch,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                    modifier = Modifier.padding(end = 4.dp).height(34.dp)
-                ) {
-                    Text("Price with charges", style = MaterialTheme.typography.labelLarge)
-                }
+                TextButton(onClick = onCheckTotals, enabled = canSearch) { Text("Check extra charges") }
             } else {
                 TextButton(onClick = onFindPrices, enabled = canSearch) {
                     Text(if (isUpdate) "Update prices" else "Find prices")
@@ -531,7 +524,7 @@ private fun ListBar(
                     }
                 }
                 if (onCheckTotals != null) {
-                    Hint("Price with charges adds the items to each site's cart, after you confirm, and reads the bill. Nothing is ordered.")
+                    Hint("Check extra charges adds the items to each site's cart, after you confirm, and reads the bill. Nothing is ordered.")
                     TextButton(onClick = onFindPrices, enabled = canSearch, contentPadding = PaddingValues(0.dp)) {
                         Text("Update prices")
                     }
@@ -619,7 +612,7 @@ private fun ResultCard(
         Summary(result, siteName)
         if (onCheckTotals != null && result.sites.any { it.found.isNotEmpty() }) {
             Spacer(Modifier.height(8.dp))
-            Button(onClick = onCheckTotals) { Text("See price with delivery & charges") }
+            Button(onClick = onCheckTotals) { Text("Check extra charges") }
             Hint("Adds the items to each site's cart, after you confirm, and reads the bill. Nothing is ordered.")
         }
         if (entry.needLogin.isNotEmpty()) {

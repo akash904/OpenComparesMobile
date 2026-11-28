@@ -330,7 +330,7 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
     val autoMode: Boolean get() = settings?.autoMode ?: false
     val autoEmptyFirst: Boolean get() = settings?.autoEmptyFirst ?: false
 
-    /** Whether Price with charges starts with "Empty these carts first" ticked: the last choice. */
+    /** Whether Check extra charges starts with "Empty these carts first" ticked: the last choice. */
     val fillEmptyFirst: Boolean get() = settings?.fillEmptyFirst ?: false
 
     fun setAutoMode(on: Boolean, emptyFirst: Boolean) {
