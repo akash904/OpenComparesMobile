@@ -1,6 +1,13 @@
 package com.opencompares.android
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import android.os.SystemClock
+import android.widget.Toast
+import com.opencompares.android.web.AppLinks
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Message
@@ -51,6 +58,8 @@ class PaneWebView(context: Context) : ScrollChainingWebView(context) {
     /** Zoom the next finished page should get. */
     var targetZoom = 50
     var systemUserAgent: String = ""
+    /** When the shopper last touched this pane with a finger, as [SystemClock.uptimeMillis]. */
+    var lastShopperTouch = 0L
     /** The WebView's own client hints (a phone's), to put back when desktop view is turned off. */
     var systemHints: UserAgentMetadata? = null
     /** Whether the client hints now say desktop; null before they were first set. */
@@ -129,7 +138,36 @@ class PaneWebViewStore {
 }
 
 /** Schemes a pane loads itself. Anything else is an app link and is ignored. */
-private val WEB_SCHEMES = setOf("http", "https", "about", "data", "blob", "javascript")
+/** A link to another app opens it if the shopper touched the pane this recently (ms). */
+private const val SHOPPER_TOUCH_MS = 10_000L
+
+/** How long a pop-up window may take to say where it goes (ms). */
+private const val POPUP_WAIT_MS = 10_000L
+
+/**
+ * Opens [url] in the app it is for: a payment app, or the app an "open in app" link names.
+ * Without one, an intent:// link's web fallback loads in the pane; otherwise a short note says so.
+ */
+private fun PaneWebView.openInApp(url: String) {
+    val intent = runCatching {
+        if (url.startsWith("intent:", ignoreCase = true)) Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
+        else Intent(Intent.ACTION_VIEW, Uri.parse(url))
+    }.getOrNull() ?: return
+    // Only what a browser would open: no named component and no selector.
+    intent.addCategory(Intent.CATEGORY_BROWSABLE)
+    intent.component = null
+    intent.selector = null
+    if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    try {
+        context.startActivity(intent)
+    } catch (e: ActivityNotFoundException) {
+        val fallback = AppLinks.fallbackUrl(url)
+        if (fallback != null) loadUrl(fallback)
+        else Toast.makeText(context, "No app on this phone can open that link.", Toast.LENGTH_SHORT).show()
+    } catch (e: SecurityException) {
+        Toast.makeText(context, "That link can't be opened from here.", Toast.LENGTH_SHORT).show()
+    }
+}
 
 /** A modern desktop Chrome UA to request desktop sites reliably. */
 private const val DESKTOP_USER_AGENT =
@@ -271,15 +309,22 @@ private fun createPaneWebView(
         if (event.action == MotionEvent.ACTION_DOWN || event.action == MotionEvent.ACTION_MOVE) {
             v.parent?.requestDisallowInterceptTouchEvent(true)
         }
+        // A real finger: the app's own taps and swipes in a run come from device 0.
+        if (event.deviceId != 0) lastShopperTouch = SystemClock.uptimeMillis()
         false
     }
 
     webViewClient = object : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-            // Shopping sites push "open in app" links (intent://, market://, ...) that a
-            // WebView can't load. Ignore them so the pane stays on the current page.
-            val scheme = request?.url?.scheme?.lowercase() ?: return false
-            return scheme !in WEB_SCHEMES
+            // Links another app opens (a payment app when the shopper pays on the site, or an
+            // "open in app" link) can't load in a WebView. They open that app only when the
+            // shopper's own touch led to them; otherwise the pane stays where it is.
+            val url = request?.url?.toString() ?: return false
+            val kind = AppLinks.kind(url)
+            if (kind == AppLinks.Kind.Web) return false
+            val touchedJustNow = SystemClock.uptimeMillis() - lastShopperTouch < SHOPPER_TOUCH_MS
+            if (AppLinks.mayOpen(kind, request.hasGesture(), touchedJustNow)) openInApp(url)
+            return true
         }
 
         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -337,11 +382,36 @@ private fun createPaneWebView(
             callback.invoke(origin, true, true)
         }
 
-        // Open target=_blank and popup requests in the same WebView.
+        // A link that opens a new window (target=_blank, window.open; adverts do this) opens
+        // in the pane instead. A WebView can't host its own pop-up, so a throwaway one takes
+        // the window, hands its address to the pane, and goes. Pop-ups nobody tapped for are refused.
         override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
-            val transport = resultMsg?.obj as? WebView.WebViewTransport
-            transport?.webView = view
-            resultMsg?.sendToTarget()
+            val pane = view as? PaneWebView ?: return false
+            val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+            if (!isUserGesture || pane.isDestroyed) return false
+            val popup = WebView(pane.context)
+            var handed = false
+            fun hand(url: String?) {
+                if (handed || url.isNullOrEmpty() || url == "about:blank") return
+                handed = true
+                if (AppLinks.kind(url) == AppLinks.Kind.Web) pane.loadUrl(url) else pane.openInApp(url)
+                popup.post { popup.destroy() }
+            }
+            popup.webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(v: WebView?, request: WebResourceRequest?): Boolean {
+                    hand(request?.url?.toString())
+                    return true
+                }
+
+                override fun onPageStarted(v: WebView?, url: String?, favicon: Bitmap?) {
+                    hand(url)
+                    v?.stopLoading()
+                }
+            }
+            // One that never goes anywhere is let go too.
+            pane.postDelayed({ if (!handed) { handed = true; popup.destroy() } }, POPUP_WAIT_MS)
+            transport.webView = popup
+            resultMsg.sendToTarget()
             return true
         }
     }
