@@ -67,7 +67,10 @@ object ShoppingAgent {
           shopper asks which is best, open the likeliest few with product_details and read them: at most about 6
           product pages per item.
         - Then call show_results with the whole list: for each item, the best listing on each site (one per site at
-          most, or none where nothing fits) with a short reason; then up to 3 alternatives, other listings that also
+          most) with a short reason. When a site has the right kind of product but you couldn't confirm a detail
+          the shopper asked for (a grip sole, a shape, a material), still pick its closest one and say in the reason
+          what isn't confirmed, so they can compare; leave a site out only when nothing there is the kind of product
+          asked for, or it plainly breaks what they ruled out; then up to 3 alternatives, other listings that also
           fit well, from any site including the same one, best first, each with a reason (a bigger pack, a cheaper
           brand, better rated); and a note on how they compare. Never list a listing that doesn't fit as an
           alternative.

@@ -156,6 +156,8 @@ interface PaneDriver {
     fun view(key: String): WebView?
     /** Why this site's prices may not suit the shopper, such as another delivery address. */
     fun warning(key: String): String?
+    /** True when this site's pane shows desktop pages. */
+    fun desktopView(key: String): Boolean
     /** The site's cart page, if known. */
     fun cartUrl(key: String): String?
     /** Items already in the site's cart, read fresh from its page; null if unknown. */
@@ -1639,8 +1641,13 @@ class ShoppingSession(
             val linked = page.offers.count { it.link != null }
             val anyLinked = raw.offers.any { it.link != null }
             // Now and then Flipkart answers desktop view with its phone page, which for many
-            // searches lists only Flipkart Minutes products: load the search again.
-            if (linked == 0 && anyLinked && attempt < OTHER_STORE_RELOADS) continue
+            // searches lists only Flipkart Minutes products, and for fashion a brand's adverts
+            // under one name: load the search again.
+            val phonePage = driver.desktopView(key) && isPhonePage(raw)
+            if ((phonePage || linked == 0 && anyLinked) && attempt < OTHER_STORE_RELOADS) {
+                if (debugLog) Log.d(TAG, "$key '$query': ${if (phonePage) "phone page" else "only its other store"}, loading again")
+                continue
+            }
             // When the other store's listings were most of what showed, swipe for the site's own.
             return if (anyLinked && linked < FEW_OFFERS) more(driver, key, page) else page
         }

@@ -126,7 +126,9 @@ data class PageOffers(
     val needsLogin: Boolean,
     val readAtMillis: Long,
     /** The page wants a delivery address before it shows products. */
-    val needsLocation: Boolean = false
+    val needsLocation: Boolean = false,
+    /** Product cards marked with an id (data-id): Flipkart's desktop results have them. */
+    val idCards: Int = 0
 )
 
 /** Reads a rupee amount from text like "₹1,299", "Rs. 45.50" or "INR 99". */
@@ -192,6 +194,7 @@ object OfferParser {
             scannedPrices = json.optInt("scannedPrices", 0),
             needsLogin = json.optBoolean("needsLogin", false),
             needsLocation = json.optBoolean("needsLocation", false),
+            idCards = json.optInt("idCards", 0),
             readAtMillis = nowMillis
         )
     }

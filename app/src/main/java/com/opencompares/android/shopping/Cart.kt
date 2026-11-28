@@ -141,6 +141,17 @@ private val MARKETPLACE_RE = Regex("[?&]marketplace=([A-Za-z_]+)")
  */
 private val OTHER_STORE = mapOf("flipkart" to Regex("[?&]marketplace=HYPERLOCAL", RegexOption.IGNORE_CASE))
 
+/** Sites whose desktop results mark every product card with an id (data-id), unlike their phone site. */
+private val DESKTOP_ID_CARDS = setOf("flipkart")
+
+/**
+ * True when a pane in desktop view got the site's phone page anyway (Flipkart does now and then):
+ * products, but none of the desktop page's marked cards. Its phone page reads worse: for fashion,
+ * a brand's adverts first, all under one short name.
+ */
+fun isPhonePage(page: PageOffers): Boolean =
+    page.providerKey in DESKTOP_ID_CARDS && page.offers.isNotEmpty() && page.idCards == 0
+
 /** [page] without the listings of the site's other store (see [OTHER_STORE]); listings without a link stay. */
 fun withoutOtherStore(page: PageOffers): PageOffers {
     val other = OTHER_STORE[page.providerKey] ?: return page

@@ -310,6 +310,17 @@ class CartTest {
     }
 
     @Test
+    fun flipkartsPhonePageIsToldFromItsDesktopPage() {
+        val o = offer("Nihvi Baby Boys & Baby Girls Ankle Length", 328.0, "1 pc")
+        // Desktop results mark each card with an id; the phone page marks none.
+        assertFalse(isPhonePage(PageOffers("flipkart", "", "", listOf(o), 1, false, 0, idCards = 40)))
+        assertTrue(isPhonePage(PageOffers("flipkart", "", "", listOf(o), 1, false, 0, idCards = 0)))
+        // No products, or another site: nothing to tell.
+        assertFalse(isPhonePage(PageOffers("flipkart", "", "", emptyList(), 0, false, 0)))
+        assertFalse(isPhonePage(PageOffers("amazon", "", "", listOf(o), 1, false, 0)))
+    }
+
+    @Test
     fun freeDeliveryGapIsWhatIsLeftToBuy() {
         val paying = Bill(listOf(BillLine("Item Total", 180.0), BillLine("Discount", -20.0), BillLine("Delivery Fee", 30.0)), 190.0, 199.0)
         // Items at 160 after the discount, so 39 more for free delivery.

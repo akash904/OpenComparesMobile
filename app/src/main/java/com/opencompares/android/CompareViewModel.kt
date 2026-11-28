@@ -406,6 +406,8 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
 
         override fun warning(key: String) = siteWarning(key)
 
+        override fun desktopView(key: String): Boolean = panes[key]?.desktopMode ?: providers.firstOrNull { it.key == key }?.desktop ?: false
+
         override fun cartUrl(key: String) = providers.firstOrNull { it.key == key }?.cartUrl
 
         override suspend fun cartCount(key: String): Int? =

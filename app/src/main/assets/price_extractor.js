@@ -12,7 +12,8 @@
 (function () {
   var MAX_PRODUCTS = 40;
   var PRICE_RE = /^(?:₹|rs\.?|inr)\s?\d[\d,]*(?:\.\d{1,2})?$/i;
-  var PRICE_IN_TEXT_RE = /(?:₹|rs\.?|inr)\s?\d[\d,]*(?:\.\d{1,2})?/gi;
+  // "Rs" and "INR" only as words: "Years 2-3" is no price.
+  var PRICE_IN_TEXT_RE = /(?:₹|\b(?:rs\.?|inr))\s?\d[\d,]*(?:\.\d{1,2})?/gi;
   var QTY_RE = /\b\d+(?:\.\d+)?\s?(?:x\s?\d+(?:\.\d+)?\s?)?(?:g|gm|gms|grams?|kg|kgs|ml|l|ltr|litres?|liters?|pc|pcs|pieces?|pack|units?|dozen|tabs?|tablets?|caps?|sachets?)\b(?:\s?(?:x|×)\s?\d+)?/i;
   var DISCOUNT_RE = /\b\d{1,2}\s?%\s?off\b|₹\s?\d[\d,]*\s?off\b/i;
   var ETA_RE = /\b\d{1,3}\s?(?:mins?|minutes|hrs?|hours)\b/i;
@@ -372,6 +373,9 @@
     products: products,
     scannedPrices: priceEls.length,
     needsLogin: needsLogin,
-    needsLocation: needsLocation
+    needsLocation: needsLocation,
+    // Product cards marked with an id. Flipkart's desktop results mark every card (data-id);
+    // its phone site, which it sometimes sends to a desktop browser too, marks none.
+    idCards: document.querySelectorAll("[data-id]").length
   });
 })();
