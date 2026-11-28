@@ -83,7 +83,9 @@ fun MarketplacePane(
     scrollChain: ScrollChainTarget?,
     modifier: Modifier = Modifier,
     /** What a shopping run is doing in this pane right now, if anything. */
-    activity: SiteActivity? = null
+    activity: SiteActivity? = null,
+    /** One slim line for the name and [activity] and no buttons, for the strip of panes the shopper watches. */
+    slimHeader: Boolean = false
 ) {
     val key = provider.key
     // Only refers to the view model and the key, so it never goes stale.
@@ -124,20 +126,23 @@ fun MarketplacePane(
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(Modifier.fillMaxSize()) {
-            PaneHeader(
-                provider = provider,
-                pane = pane,
-                isFullscreen = isFullscreen,
-                onBack = { viewModel.goBack(key) },
-                onToggleFullscreen = {
-                    if (isFullscreen) viewModel.exitFullscreen() else viewModel.openFullscreen(key)
-                },
-                onHome = { viewModel.goHome(key) },
-                onReload = { viewModel.reload(key) },
-                onToggleDesktop = { viewModel.toggleDesktop(key) }
-            )
-
-            activity?.let { ActivityStrip(it) }
+            if (slimHeader) {
+                ActivityStrip(activity, siteName = provider.displayName)
+            } else {
+                PaneHeader(
+                    provider = provider,
+                    pane = pane,
+                    isFullscreen = isFullscreen,
+                    onBack = { viewModel.goBack(key) },
+                    onToggleFullscreen = {
+                        if (isFullscreen) viewModel.exitFullscreen() else viewModel.openFullscreen(key)
+                    },
+                    onHome = { viewModel.goHome(key) },
+                    onReload = { viewModel.reload(key) },
+                    onToggleDesktop = { viewModel.toggleDesktop(key) }
+                )
+                activity?.let { ActivityStrip(it) }
+            }
 
             // Thin loading bar; the spacer keeps the WebView from jumping when it hides.
             if (pane.loading) {
@@ -180,10 +185,14 @@ fun MarketplacePane(
 
 private val DONE_GREEN = Color(0xFF2E7D32)
 
-/** One line under a pane's header saying what the app is doing there. */
+/**
+ * One line saying what the app is doing in a pane, under its header. With [siteName] it is
+ * the whole header, as in the strip of panes the shopper watches, and works without an activity too.
+ */
 @Composable
-private fun ActivityStrip(activity: SiteActivity) {
-    val (background, foreground) = when (activity.state) {
+private fun ActivityStrip(activity: SiteActivity?, siteName: String? = null) {
+    val (background, foreground) = when (activity?.state) {
+        null -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
         SiteActivity.State.Working -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
         SiteActivity.State.Done -> DONE_GREEN.copy(alpha = 0.15f) to DONE_GREEN
         SiteActivity.State.NeedsYou -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
@@ -192,6 +201,11 @@ private fun ActivityStrip(activity: SiteActivity) {
         Modifier.fillMaxWidth().background(background).padding(horizontal = 8.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        siteName?.let {
+            Text(it, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = foreground, maxLines = 1)
+            Spacer(Modifier.size(6.dp))
+        }
+        if (activity == null) return@Row
         when (activity.state) {
             SiteActivity.State.Working -> CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = foreground)
             SiteActivity.State.Done -> Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = foreground, modifier = Modifier.size(14.dp))

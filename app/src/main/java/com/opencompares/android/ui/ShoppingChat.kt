@@ -76,6 +76,7 @@ import com.opencompares.android.shopping.ListDiff
 import com.opencompares.android.shopping.ItemPlan
 import com.opencompares.android.shopping.ShoppingSession
 import com.opencompares.android.shopping.ShoppingWork
+import com.opencompares.android.shopping.SiteActivity
 import com.opencompares.android.shopping.WantedItem
 
 /**
@@ -184,18 +185,20 @@ fun ShoppingChat(
         Column(Modifier.fillMaxSize().imePadding()) {
             if (compact) {
                 HorizontalDivider()
+                val sites = session.siteActivity.values
+                val done = sites.count { it.state != SiteActivity.State.Working }
                 Row(
-                    Modifier.fillMaxWidth().clickable(onClick = onShowChat).padding(horizontal = 12.dp, vertical = 6.dp),
+                    Modifier.fillMaxWidth().clickable(onClick = onShowChat).padding(horizontal = 12.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "Watching the sites work",
-                        style = MaterialTheme.typography.labelLarge,
+                        "Watching the sites" + if (sites.isNotEmpty()) " · $done of ${sites.size} done" else "",
+                        style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.weight(1f)
                     )
-                    Text("Show the chat", style = MaterialTheme.typography.labelLarge)
-                    Icon(Icons.Filled.ExpandLess, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Text("Show the chat", style = MaterialTheme.typography.labelMedium)
+                    Icon(Icons.Filled.ExpandLess, contentDescription = "Show the chat", modifier = Modifier.size(18.dp))
                 }
             }
             LazyColumn(
@@ -204,11 +207,14 @@ fun ShoppingChat(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // The greeting, then the sites card, then the conversation.
-                items(session.entries.take(1), key = { it.id }) { entry ->
-                    if (entry is ChatEntry.FromAssistant) Bubble(entry.text, fromUser = false)
+                // The greeting, then the sites card, then the conversation. The compact panel
+                // keeps its little room for the conversation.
+                if (!compact) {
+                    items(session.entries.take(1), key = { it.id }) { entry ->
+                        if (entry is ChatEntry.FromAssistant) Bubble(entry.text, fromUser = false)
+                    }
+                    item(key = "sites") { sitesCard() }
                 }
-                item(key = "sites") { sitesCard() }
                 items(session.entries.drop(1), key = { it.id }) { entry ->
                     when (entry) {
                         is ChatEntry.FromUser -> Bubble(entry.text, fromUser = true)
