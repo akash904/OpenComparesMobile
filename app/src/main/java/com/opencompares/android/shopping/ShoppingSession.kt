@@ -1023,8 +1023,12 @@ class ShoppingSession(
         fun added(s: CardState) = s.count > 0 || badgeBefore != null && s.badge != null && s.badge > badgeBefore ||
             markBefore != null && s.mark != null && s.mark != markBefore
         var now: CardState = state
-        if (now.canAdd) {
-            // The reads above waited for the page to be ready, or long enough: press now.
+        // The reads above waited for the page to be ready, or long enough: press now. A press
+        // that lands while the page is still wiring its buttons does nothing (Flipkart's desktop
+        // page), so press once more if the page still offers Add to cart and shows no add. Once
+        // added, that button becomes "Go to cart", so a second press can't add a second one.
+        var presses = 0
+        while (now.canAdd && !added(now) && presses++ < PAGE_ADD_PRESSES) {
             val pressed = cardAction(driver, site, offer, "pageAdd", force = true)
             val view = driver.view(site)
             if (pressed?.tap != null && view != null) tap(view, pressed.tap)
@@ -1033,6 +1037,7 @@ class ShoppingSession(
                 delay(STEP_DELAY_MS)
                 now = cardAction(driver, site, offer, "page") ?: now
             } while (!added(now) && checks++ < LATE_COUNT_CHECKS)
+            if (debugLog && !added(now)) Log.d(TAG, "$site cart: ${offer.name}: press $presses showed no add")
         }
         val inCart = if (added(now)) maxOf(now.count, 1) else 0
         if (debugLog) Log.d(TAG, "$site cart: ${offer.name} from its page, in cart: $inCart")
@@ -1346,6 +1351,8 @@ class ShoppingSession(
         /** Fewer linked results than this on a page, and the pane is swiped for more. */
         private const val FEW_OFFERS = 6
         private const val MORE_SWIPES = 3
+        /** Presses of a product page's Add to cart, while the page shows no add. */
+        private const val PAGE_ADD_PRESSES = 2
         /** Loads of a search again when it showed only the site's other store (Flipkart Minutes). */
         private const val OTHER_STORE_RELOADS = 2
         /** Rounds of [MORE_SWIPES] at most, while too few of a site's own results show. */

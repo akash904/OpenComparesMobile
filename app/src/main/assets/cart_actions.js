@@ -53,6 +53,12 @@
       el.dispatchEvent(new PointerEvent("pointerdown", at));
       at.buttons = 0;
       el.dispatchEvent(new PointerEvent("pointerup", at));
+      // Then the mouse events a real tap sends before its click: Flipkart's desktop pages
+      // (React Native for Web) start a press on mousedown and ignore the rest without it.
+      var mouse = { bubbles: true, cancelable: true, composed: true, clientX: at.clientX, clientY: at.clientY, button: 0, buttons: 1, view: window };
+      el.dispatchEvent(new MouseEvent("mousedown", mouse));
+      mouse.buttons = 0;
+      el.dispatchEvent(new MouseEvent("mouseup", mouse));
     }
     if (link) link.addEventListener("click", stay);
     try {
@@ -625,6 +631,8 @@
         var ib = icon.getBoundingClientRect();
         tap = { x: ib.left + ib.width / 2, y: ib.top + ib.height / 2, width: window.innerWidth, height: window.innerHeight };
       } else {
+        // Into view first, as a finger would find it: on Flipkart's desktop page it sits far down.
+        if (toCart.scrollIntoView) toCart.scrollIntoView({ block: "center" });
         press(toCart);
       }
     }
