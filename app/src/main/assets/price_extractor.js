@@ -323,6 +323,18 @@
     }
 
     var qty = pickQuantity(lines, name);
+    // The card's other words, for choosing between products: rating and reviews, badges,
+    // pack details. Not the name, prices or buttons.
+    var infoParts = [];
+    for (var li = 0; li < lines.length && infoParts.join(" · ").length < 200; li++) {
+      var ln = lines[li].trim();
+      if (!ln || ln.length > 120 || name.indexOf(ln) >= 0 || NOISE_LINE_RE.test(ln) || /^[₹]|^rs\.?\s/i.test(ln)) continue;
+      // The name cut short ("... Aged 2 Year..."), when the whole name came from a title.
+      var cut = ln.replace(/\s*(\.\.\.|…)$/, "");
+      if (cut !== ln && name.toLowerCase().indexOf(cut.toLowerCase()) === 0) continue;
+      if (infoParts.indexOf(ln) < 0) infoParts.push(ln);
+    }
+    var info = infoParts.join(" · ").slice(0, 200) || null;
     var disc = body.match(DISCOUNT_RE);
     var eta = body.match(ETA_RE);
     var rect = cd.getBoundingClientRect ? cd.getBoundingClientRect() : { top: 0 };
@@ -338,6 +350,7 @@
       canAdd: canAdd,
       link: link,
       image: image,
+      info: info,
       top: Math.round(rect.top + (window.scrollY || 0))
     });
   }

@@ -599,7 +599,7 @@ private fun WorkRow(work: ShoppingWork, onStop: () -> Unit, compact: Boolean = f
                 Text("Watch", style = MaterialTheme.typography.labelLarge)
             }
         }
-        if (work is ShoppingWork.Searching || work == ShoppingWork.Matching || work is ShoppingWork.Carting) {
+        if (work is ShoppingWork.Searching || work == ShoppingWork.Matching || work is ShoppingWork.Carting || work is ShoppingWork.Acting) {
             TextButton(onClick = onStop) { Text("Stop") }
         }
     }

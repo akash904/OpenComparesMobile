@@ -87,7 +87,9 @@ data class Offer(
     val canAdd: Boolean,
     val link: String?,
     /** The product photo on the site, if the card had one. */
-    val imageUrl: String? = null
+    val imageUrl: String? = null,
+    /** The card's other words (rating, reviews, badges), for choosing between products. */
+    val info: String? = null
 ) {
     /** Saving against the list price, in percent, when both are known. */
     val discountPercent: Int?
@@ -177,7 +179,8 @@ object OfferParser {
                     inStock = o.optBoolean("inStock", true),
                     canAdd = o.optBoolean("canAdd", false),
                     link = o.optNullableString("link"),
-                    imageUrl = o.optNullableString("image")?.takeIf { it.startsWith("https://") }
+                    imageUrl = o.optNullableString("image")?.takeIf { it.startsWith("https://") },
+                    info = o.optNullableString("info")?.take(200)
                 )
             }
         }

@@ -14,6 +14,11 @@ import androidx.compose.runtime.snapshotFlow
 import com.opencompares.android.chatgpt.ChatGptAccount
 import com.opencompares.android.agent.AgentLoop
 import com.opencompares.android.agent.AgentTool
+import com.opencompares.android.agent.AgentStep
+import com.opencompares.android.agent.ListingBook
+import com.opencompares.android.agent.ShoppingAgent
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import com.opencompares.android.chatgpt.SiwcApiException
 import org.json.JSONArray
 import com.opencompares.android.prices.Offer
@@ -85,6 +90,7 @@ fun ShoppingWork.describe(withSteps: Boolean = true): String = when (this) {
     ShoppingWork.Thinking -> "Reading your list…"
     is ShoppingWork.Searching -> "Searching every site for $itemName ($number of $total)…"
     ShoppingWork.Matching -> "ChatGPT is matching products across sites…"
+    is ShoppingWork.Acting -> text
     is ShoppingWork.Carting -> if (siteName.isEmpty()) {
         "$title ($number of $total done)" + if (withSteps) "\n$step" else ""
     } else {
@@ -104,6 +110,8 @@ sealed interface ShoppingWork {
     data object Thinking : ShoppingWork
     data class Searching(val itemName: String, val number: Int, val total: Int) : ShoppingWork
     data object Matching : ShoppingWork
+    /** The shopping agent is using a tool: searching a site, reading a product page. */
+    data class Acting(val text: String) : ShoppingWork
     /** Putting items in a site's cart, or reading its bill. */
     data class Carting(
         val siteName: String,
@@ -213,6 +221,24 @@ class ShoppingSession(
         openCartRequest = null
     }
 
+    /**
+     * True: messages go to the shopping agent, which searches, reads and chooses with tools.
+     * False: the earlier one-reply chat, then a search and a match.
+     */
+    var agentMode = true
+
+    /** Listings the agent has seen in this chat, by id. */
+    private val book = ListingBook()
+
+    /** Product pages the agent has read in this chat, by listing id. */
+    private val details = HashMap<String, String>()
+
+    /** The agent's whole conversation, tool calls and results included (nothing is stored at OpenAI). */
+    private var agentInput = JSONArray()
+
+    /** One pane, one thing at a time: the agent may search two sites at once, never one site twice. */
+    private val paneLocks = HashMap<String, Mutex>()
+
     /** The latest real totals, so "order it" can open the cheapest cart. */
     private var lastComparison: CartComparison? = null
 
@@ -260,6 +286,10 @@ class ShoppingSession(
                     toolTest()
                     return@launch
                 }
+                if (agentMode) {
+                    runAgent(text, driver, auto)
+                    return@launch
+                }
                 val (changed, turn) = converse(text, driver)
                 val sitesChanged = useSites(driver, turn)
                 act(driver, turn, changed, sitesChanged, auto)
@@ -303,6 +333,178 @@ class ShoppingSession(
         } catch (e: SiwcApiException) {
             add { ChatEntry.FromAssistant(it, "$log\nFailed: ${e.code ?: e.httpStatus} ${e.message}", isError = true) }
         }
+    }
+
+    /**
+     * The shopping agent answers [text]: it searches the sites, reads every listing and, when it
+     * matters, product pages, then shows its picks as the usual prices card and says why. Its
+     * conversation, tool calls and results included, carries on to the next message.
+     */
+    private suspend fun runAgent(text: String, driver: PaneDriver, auto: AutoRun?) {
+        val on = driver.siteKeys
+        val sites = AssistantPrompts.sites(on.map(driver::siteName), (driver.allSites - on.toSet()).map(driver::siteName))
+        compactAgentInput()
+        agentInput.put(JSONObject().put("role", "user").put("content", "$sites\n\nShopper: $text"))
+        var shown: BasketResult? = null
+        val walls = HashSet<String>()
+        val tools = listOf(
+            AgentTool(
+                "search_site", "Searches one site that is on and returns its listings, each with an id.",
+                ShoppingAgent.searchSiteParams
+            ) { args -> agentSearch(driver, args, walls) },
+            AgentTool(
+                "product_details",
+                "Opens a listing's product page and reads its title, rating, number of ratings, highlights, description and specifications.",
+                ShoppingAgent.productDetailsParams
+            ) { args -> agentDetails(driver, args) },
+            AgentTool(
+                "show_results",
+                "Shows the shopper the chosen listings for the whole list as the app's prices card. Call it once the choice is made.",
+                ShoppingAgent.showResultsParams
+            ) { args -> agentShow(driver, args, walls).let { (result, summary) -> shown = result; summary } },
+            AgentTool(
+                "check_extra_charges",
+                "Asks the shopper to confirm which sites' carts to fill with the shown results. The app then adds them and reads each site's real bill with all charges.",
+                ShoppingAgent.noParams
+            ) { _ -> agentCheckCharges() },
+            AgentTool("open_cart", "Opens a site's cart, where the shopper orders themselves.", ShoppingAgent.openCartParams) { args ->
+                openCart(driver, args.optString("site").ifEmpty { null })
+                "Opened."
+            },
+            AgentTool("set_sites", "Turns sites on or off. At least one stays on.", ShoppingAgent.setSitesParams) { args ->
+                val turn = AssistantTurn(null, null, AssistantAction.None, sitesOn = stringsOf(args.optJSONArray("on")), sitesOff = stringsOf(args.optJSONArray("off")))
+                useSites(driver, turn)
+                "Sites on now: " + driver.siteKeys.joinToString { driver.siteName(it) }
+            }
+        )
+        val loop = AgentLoop(tools, turn = { input, definitions ->
+            work = ShoppingWork.Thinking
+            chatGpt.turn(ShoppingAgent.INSTRUCTIONS, input, definitions).also {
+                if (debugLog) Log.d(TAG, "agent turn: ${it.items.joinToString { i -> i.optString("type") + ":" + i.optString("name") + i.optString("arguments").take(300) }}")
+            }
+        })
+        val result = loop.run(agentInput) { step ->
+            if (step.output.isEmpty()) work = ShoppingWork.Acting(stepText(driver, step))
+        }
+        val reply = result.text.trim()
+        when {
+            reply.isNotEmpty() -> add { ChatEntry.FromAssistant(it, reply) }
+            !result.finished -> add { ChatEntry.FromAssistant(it, "I stopped after many steps without an answer. Try asking more simply.", isError = true) }
+        }
+        val picked = shown
+        if (auto != null && picked != null) autoFill(driver, auto, picked)
+    }
+
+    /** What the agent is doing, for the chat's progress line and the run's notification. */
+    private fun stepText(driver: PaneDriver, step: AgentStep): String = when (step.tool) {
+        "search_site" -> "Searching ${step.args.optString("site")} for “${step.args.optString("query")}”…"
+        "product_details" -> book[step.args.optString("id")]?.let { "Reading ${it.offer.name.take(40)} on ${driver.siteName(it.site)}…" } ?: "Reading a product page…"
+        "show_results" -> "Showing the choices…"
+        else -> "Working…"
+    }
+
+    private fun stringsOf(array: JSONArray?): List<String> =
+        (0 until (array?.length() ?: 0)).mapNotNull { array!!.optString(it).trim().ifEmpty { null } }
+
+    private fun lockOf(site: String): Mutex = paneLocks.getOrPut(site) { Mutex() }
+
+    /** search_site: the site's listings for the query, from the cache when fresh. */
+    private suspend fun agentSearch(driver: PaneDriver, args: JSONObject, walls: MutableSet<String>): String {
+        val name = args.optString("site")
+        val query = args.optString("query").trim()
+        val key = siteKey(driver, driver.siteKeys, name)
+            ?: return JSONObject().put("error", "$name isn't on. Sites on: ${driver.siteKeys.joinToString { driver.siteName(it) }}").toString()
+        if (query.isEmpty()) return JSONObject().put("error", "Give the words to search for.").toString()
+        val cached = pageCache[cacheKey(key, query)]?.takeIf { System.currentTimeMillis() - it.atMillis < CACHE_MS }?.page
+        val page = cached ?: lockOf(key).withLock {
+            siteActivity[key] = SiteActivity("Searching for $query", SiteActivity.State.Working)
+            searchSite(driver, key, query).also { found ->
+                if (found != null) pageCache[cacheKey(key, query)] = CachedPage(found, System.currentTimeMillis())
+                siteActivity[key] = searched(found)
+            }
+        }
+        if (page?.needsLogin == true || page?.needsLocation == true) walls += key
+        return ShoppingAgent.listings(driver.siteName(key), query, page, key, book)
+    }
+
+    /** product_details: the listing's product page, read once per listing in a chat. */
+    private suspend fun agentDetails(driver: PaneDriver, args: JSONObject): String {
+        val listing = book[args.optString("id")] ?: return JSONObject().put("error", "No listing has that id.").toString()
+        details[listing.id]?.let { return it }
+        val link = listing.offer.link ?: return JSONObject().put("error", "This listing has no product page.").toString()
+        val read = lockOf(listing.site).withLock {
+            siteActivity[listing.site] = SiteActivity("Reading ${listing.offer.name.take(30)}", SiteActivity.State.Working)
+            val loadsBefore = driver.loads(listing.site)
+            driver.navigate(listing.site, link)
+            withTimeoutOrNull(PAGE_LOAD_TIMEOUT_MS) { snapshotFlow { driver.loads(listing.site) }.first { it > loadsBefore } }
+            var found: JSONObject? = null
+            for (attempt in 0 until DETAILS_READS) {
+                delay(READ_INTERVAL_MS)
+                val view = driver.view(listing.site) ?: break
+                val raw = runPageScript(view, scripts.load(DETAILS_SCRIPT)) ?: continue
+                val json = runCatching { JSONObject(raw) }.getOrNull() ?: continue
+                found = json
+                if (json.optBoolean("found") && json.optString("text").length > MIN_DETAILS_TEXT) break
+            }
+            siteActivity[listing.site] = SiteActivity("Read", SiteActivity.State.Done)
+            found
+        }
+        val out = JSONObject()
+            .put("id", listing.id)
+            .put("site", driver.siteName(listing.site))
+            .put("listing", ShoppingAgent.line(listing.id, listing.offer))
+        if (read == null || !read.optBoolean("found")) {
+            out.put("error", "The product page didn't load.")
+        } else {
+            out.put("title", read.optString("title"))
+                .put("rating", read.opt("rating") ?: JSONObject.NULL)
+                .put("ratings", read.opt("ratings") ?: JSONObject.NULL)
+                .put("page", read.optString("text"))
+        }
+        return out.toString().also { if (read != null && read.optBoolean("found")) details[listing.id] = it }
+    }
+
+    /** show_results: the agent's picks as the prices card; returns what was shown, and a summary for the agent. */
+    private fun agentShow(driver: PaneDriver, args: JSONObject, walls: Set<String>): Pair<BasketResult, String> {
+        val (chosen, next) = ShoppingAgent.parseResults(args, book, list, nextItemId)
+        nextItemId = next
+        val result = ShoppingAgent.result(chosen, driver.siteKeys, driver::siteName)
+        list = chosen.map { it.item }
+        lastResult = result
+        hasResults = true
+        add { ChatEntry.ResultCard(it, result, walls.map(driver::siteName), emptyList()) }
+        val summary = JSONObject()
+            .put("shown", chosen.size)
+            .put("items without a pick", JSONArray(chosen.filter { it.picks.isEmpty() }.map { it.item.name }))
+        return result to summary.toString()
+    }
+
+    /** check_extra_charges: the app asks the shopper which carts to fill, as its own button does. */
+    private fun agentCheckCharges(): String {
+        val result = lastResult ?: return JSONObject().put("error", "Nothing is shown yet: call show_results first.").toString()
+        fillRequest = result
+        return "The app asked the shopper which sites' carts to fill. They confirm in the app, and the bills then show in the chat."
+    }
+
+    /**
+     * The agent's conversation before a new message: earlier listings and product pages are cut
+     * short (their ids still work) and earlier reasoning is dropped, so each message doesn't
+     * resend everything read so far.
+     */
+    private fun compactAgentInput() {
+        val kept = JSONArray()
+        for (i in 0 until agentInput.length()) {
+            val item = agentInput.optJSONObject(i) ?: continue
+            when (item.optString("type")) {
+                "reasoning" -> continue
+                "function_call_output" -> {
+                    val output = item.optString("output")
+                    if (output.length > OLD_OUTPUT_CHARS) item.put("output", output.take(OLD_OUTPUT_CHARS) + " … (cut short; its ids still work)")
+                }
+            }
+            kept.put(item)
+        }
+        agentInput = kept
     }
 
     /** Has ChatGPT answer [text] and applies its list. Returns whether the list changed, and the answer. */
@@ -404,6 +606,11 @@ class ShoppingSession(
      */
     private suspend fun runAuto(driver: PaneDriver, auto: AutoRun) {
         val result = searchAll(driver) ?: return
+        autoFill(driver, auto, result)
+    }
+
+    /** Auto mode's second half: fills every site that has any of [result]'s items, and reads its bill. */
+    private suspend fun autoFill(driver: PaneDriver, auto: AutoRun, result: BasketResult) {
         val sites = result.sites.filter { it.found.isNotEmpty() }.map { it.providerKey }
         if (sites.isEmpty()) {
             add { ChatEntry.FromAssistant(it, "No site had any of your items, so no carts were filled.", isError = true) }
@@ -530,6 +737,9 @@ class ShoppingSession(
         openCartRequest = null
         nextItemId = 1
         owned = emptyList()
+        book.clear()
+        details.clear()
+        agentInput = JSONArray()
         work = ShoppingWork.Idle
         add { ChatEntry.FromAssistant(it, GREETING) }
     }
@@ -1410,6 +1620,12 @@ class ShoppingSession(
         private const val PANE_POLL_MS = 200L
         private const val READ_INTERVAL_MS = 1_500L
         private const val MAX_READS = 8
+        /** The agent's product-page script, and how often it reads a page that is still drawing. */
+        private const val DETAILS_SCRIPT = "product_details.js"
+        private const val DETAILS_READS = 6
+        private const val MIN_DETAILS_TEXT = 300
+        /** Earlier tool results kept in the agent's conversation are cut to this many characters. */
+        private const val OLD_OUTPUT_CHARS = 600
         /** A debug-build chat message that checks tool calls through ChatGPT plan usage. */
         private const val TOOL_TEST = "/tooltest"
         const val NOW_ONLY_PROBLEM = "Only Amazon Now delivers it here, into its own cart, so it wasn't added. Turn on the Amazon Now site to compare it there."

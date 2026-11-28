@@ -150,7 +150,7 @@ fun packsNeeded(item: WantedItem, offer: Offer): Int {
 private const val PACK_TOLERANCE = 0.15
 
 /** Packs needed, and whether they come to half as much again as wanted or more. */
-private fun packsFor(item: WantedItem, offer: Offer): Pair<Int, Boolean> {
+internal fun packsFor(item: WantedItem, offer: Offer): Pair<Int, Boolean> {
     val total = item.wantedTotal
     val pack = offer.quantity
     if (total != null && pack != null && total.unit == pack.unit && pack.amount > 0) {

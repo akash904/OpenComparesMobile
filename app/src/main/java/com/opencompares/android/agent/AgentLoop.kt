@@ -1,6 +1,10 @@
 package com.opencompares.android.agent
 
 import com.opencompares.android.chatgpt.ResponseTurn
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -55,24 +59,31 @@ class AgentLoop(
             result.items.forEach { input.put(replayable(it)) }
             val calls = result.toolCalls
             if (calls.isEmpty()) return AgentResult(result.text, steps, finished = true)
-            for (call in calls) {
-                val name = call.optString("name")
-                val args = runCatching { JSONObject(call.optString("arguments").ifEmpty { "{}" }) }.getOrElse { JSONObject() }
-                onStep(AgentStep(name, args, ""))
-                val output = byName[name]?.let { tool ->
-                    runCatching { tool.run(args) }.getOrElse { e ->
-                        if (e is kotlinx.coroutines.CancellationException) throw e
-                        JSONObject().put("error", e.message ?: e.toString()).toString()
+            // A turn's calls run at the same time (searches on different sites don't wait for
+            // each other); their results go back in the order they were called.
+            val done = coroutineScope {
+                calls.map { call ->
+                    async {
+                        val name = call.optString("name")
+                        val args = runCatching { JSONObject(call.optString("arguments").ifEmpty { "{}" }) }.getOrElse { JSONObject() }
+                        onStep(AgentStep(name, args, ""))
+                        val output = byName[name]?.let { tool ->
+                            runCatching { tool.run(args) }.getOrElse { e ->
+                                if (e is CancellationException) throw e
+                                JSONObject().put("error", e.message ?: e.toString()).toString()
+                            }
+                        } ?: JSONObject().put("error", "There is no tool called $name.").toString()
+                        AgentStep(name, args, output).also(onStep) to call.optString("call_id")
                     }
-                } ?: JSONObject().put("error", "There is no tool called $name.").toString()
-                val step = AgentStep(name, args, output)
+                }.awaitAll()
+            }
+            for ((step, callId) in done) {
                 steps += step
-                onStep(step)
                 input.put(
                     JSONObject()
                         .put("type", "function_call_output")
-                        .put("call_id", call.optString("call_id"))
-                        .put("output", output)
+                        .put("call_id", callId)
+                        .put("output", step.output)
                 )
             }
         }

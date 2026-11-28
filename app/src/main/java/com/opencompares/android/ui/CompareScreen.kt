@@ -353,7 +353,7 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
         // bottom and the sites show above it, live, so the shopper can watch the work. Opening the
         // chat keeps it open for the rest of that run.
         val work = viewModel.shopping.work
-        val paneWork = work is ShoppingWork.Searching || work == ShoppingWork.Matching || work is ShoppingWork.Carting
+        val paneWork = work is ShoppingWork.Searching || work == ShoppingWork.Matching || work is ShoppingWork.Carting || work is ShoppingWork.Acting
         var watchClosed by remember { mutableStateOf(false) }
         LaunchedEffect(paneWork) { if (!paneWork) watchClosed = false }
         val watching = showChat && paneWork && !watchClosed && viewModel.fullScreenPane == null
