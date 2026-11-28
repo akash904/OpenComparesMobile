@@ -380,6 +380,21 @@ fun ShoppingChat(
             // Watching: the panel is only the latest messages and progress.
             if (compact) return@Column
             HorizontalDivider()
+            // Every cart the app has read, as it was then; cards in the chat no longer repeat them.
+            if (session.cartContents.isNotEmpty() || session.changedCarts.isNotEmpty()) {
+                CartsBar(
+                    carts = session.cartContents.values.sortedBy { c -> siteKeys.indexOf(c.providerKey).let { if (it < 0) Int.MAX_VALUE else it } },
+                    changed = session.changedCarts.toList(),
+                    focus = session.cartFocus,
+                    onFocusShown = session::cartFocusShown,
+                    siteName = siteName,
+                    busy = work != ShoppingWork.Idle,
+                    onRecheck = onShowCart,
+                    onOpenCart = onOpenCart,
+                    onCompare = { site -> onSend("Compare my ${siteName(site)} cart with the other sites") }
+                )
+                HorizontalDivider()
+            }
             if (session.list.isNotEmpty()) {
                 // The cart buttons are on the prices card; the bar only searches, when prices are missing or old.
                 ListBar(

@@ -148,7 +148,7 @@ object ShoppingAgent {
           that site also sells; suggest moving those, or ask what else the shopper needs there. Never add things they
           didn't ask for to reach it.
         - read_cart reads a site's cart as it is now, whoever filled it, line by line with its bill, without adding
-          anything, and shows it to the shopper: use it when asked what is in a cart, when the shopper changed a cart
+          anything, and shows it to the shopper in the Your carts bar: use it when asked what is in a cart, when the shopper changed a cart
           on the site itself, or when a bill may have changed since it was read. cart_contents in the state is what
           each cart held when last read, with read_minutes_ago.
         - Items the shopper put in a cart themselves (added_by_shopper) are theirs: never take them out or empty that

@@ -412,6 +412,17 @@ class ShoppingSession(
     /** Each site's cart badge when the shopper left the chat, to tell on return whether they changed a cart. */
     private val badgesWhenAway = HashMap<String, Int>()
 
+    /** Sites whose cart the shopper changed on the site since it was last read, by site key. */
+    val changedCarts = mutableStateListOf<String>()
+
+    /** A site whose cart was just read, for the carts bar to open at; the bar calls [cartFocusShown]. */
+    var cartFocus by mutableStateOf<String?>(null)
+        private set
+
+    fun cartFocusShown() {
+        cartFocus = null
+    }
+
     /** Forget a site's saved results, e.g. after its login or address changed. */
     fun forgetSite(key: String) {
         pageCache.keys.removeAll { it.startsWith("$key|") }
@@ -457,10 +468,8 @@ class ShoppingSession(
                             async {
                                 work = ShoppingWork.Acting("Reading the carts…")
                                 val read = lockOf(site).withLock { readContents(driver, site) }
-                                add { e ->
-                                    read?.let { ChatEntry.CartContentsCard(e, it) }
-                                        ?: ChatEntry.FromAssistant(e, "Couldn't read ${driver.siteName(site)}'s cart.", isError = true)
-                                }
+                                // What was read shows in the carts bar.
+                                if (read == null) add { e -> ChatEntry.FromAssistant(e, "Couldn't read ${driver.siteName(site)}'s cart.", isError = true) }
                             }
                         }.awaitAll()
                     }
@@ -977,8 +986,8 @@ class ShoppingSession(
         }
         val out = JSONObject().put("site", driver.siteName(key))
         if (read == null) return out.put("error", "The cart page didn't load or its lines couldn't be read.").toString()
-        add { ChatEntry.CartContentsCard(it, read) }
-        return out.put("cart", AgentState.contents(read)).put("note", "The shopper sees this cart in the chat now.").toString()
+        cartFocus = key
+        return out.put("cart", AgentState.contents(read)).put("note", "The shopper sees this cart in the Your carts bar now.").toString()
     }
 
     /** The ways to buy [result], cheapest first, with each site's charges as its recent bills showed them. */
@@ -1043,7 +1052,7 @@ class ShoppingSession(
         ).toString()
     }
 
-    /** Reads a site's cart for the chat, line by line, and shows it there. Adds and removes nothing. */
+    /** Reads a site's cart, line by line, and opens the carts bar at it. Adds and removes nothing. */
     fun showCart(driver: PaneDriver, site: String) {
         if (work != ShoppingWork.Idle) return
         val name = driver.siteName(site)
@@ -1052,10 +1061,8 @@ class ShoppingSession(
                 work = ShoppingWork.Carting(name, "reading the cart", 0, 0)
                 driver.showAllPanes()
                 val read = lockOf(site).withLock { readContents(driver, site) }
-                add {
-                    read?.let { c -> ChatEntry.CartContentsCard(it, c) }
-                        ?: ChatEntry.FromAssistant(it, "Couldn't read $name's cart. Open its cart to see it.", isError = true)
-                }
+                if (read != null) cartFocus = site
+                else add { ChatEntry.FromAssistant(it, "Couldn't read $name's cart. Open its cart to see it.", isError = true) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1094,6 +1101,7 @@ class ShoppingSession(
                 // One note per site: a newer change replaces the older, unanswered one.
                 entries.removeAll { it is ChatEntry.CartChanged && it.providerKey == site && it.id > agentSeen }
                 add { ChatEntry.CartChanged(it, site, was, now) }
+                if (site !in changedCarts) changedCarts += site
             }
         }
     }
@@ -1698,6 +1706,8 @@ class ShoppingSession(
         lastResult = null
         lastComparison = null
         cartContents.clear()
+        changedCarts.clear()
+        cartFocus = null
         badgesWhenAway.clear()
         fillRequest = null
         openCartRequest = null
@@ -1826,6 +1836,7 @@ class ShoppingSession(
                 }
             }.awaitAll()
             owned = CartSync.afterFill(owned, carts)
+            carts.forEach { cart -> cart.bill?.let { noteCartPage(driver, cart.providerKey, it) } }
             // Same order as the sites were listed, whichever finished first.
             val ordered = siteKeys.mapNotNull { k -> carts.firstOrNull { it.providerKey == k } }
             if (takenOut.isNotEmpty()) add { ChatEntry.FromAssistant(it, "Took out:\n" + takenOut.joinToString("\n")) }
@@ -2249,6 +2260,7 @@ class ShoppingSession(
                 cart.items.zip(fresh.items).filter { (was, now) -> now.inCart < was.inCart }.forEach { (was, now) ->
                     owned = CartSync.afterRemoval(owned, site, was.offer.name, was.inCart - now.inCart)
                 }
+                fresh.bill?.let { noteCartPage(driver, site, it) }
                 forgetSite(site)
                 val index = entries.indexOfFirst { it.id == entryId }
                 val card = entries.getOrNull(index) as? ChatEntry.CartCard
@@ -2631,7 +2643,18 @@ class ShoppingSession(
         val bill = if (lines.isEmpty()) null else billOnPage(driver, site)?.bill
         val contents = CartContents(site, CartContents.withOwners(lines, owned, site), bill, System.currentTimeMillis())
         cartContents[site] = contents
+        changedCarts.remove(site)
         return contents
+    }
+
+    /**
+     * After a fill or a check, with [site]'s cart page still open and its [bill] just read: keeps
+     * its lines in [cartContents], for the carts bar, with the app's own units marked.
+     */
+    private suspend fun noteCartPage(driver: PaneDriver, site: String, bill: Bill) {
+        val lines = cartItems(driver, site)?.takeIf { it.isNotEmpty() } ?: return
+        cartContents[site] = CartContents(site, CartContents.withOwners(lines, owned, site), bill, System.currentTimeMillis())
+        changedCarts.remove(site)
     }
 
     /** The open cart page's lines, as the cart script reads them; null if it couldn't run. */

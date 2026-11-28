@@ -1,7 +1,9 @@
 package com.opencompares.android.ui
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -29,6 +31,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -597,6 +600,141 @@ fun CartContentsView(contents: CartContents, siteName: String, onOpenCart: (Stri
             Hint("Read at ${timeOfDay(contents.readAtMillis)}")
             Spacer(Modifier.weight(1f))
             TextButton(onClick = { onOpenCart(contents.providerKey) }) { Text("Open cart") }
+        }
+    }
+}
+
+/**
+ * Every cart the app has read, pinned above the list: one line ("Your carts · Blinkit ₹266 ·
+ * Zepto ₹262"), which opens to each site's total and when it was read, and one site at a time
+ * to its lines and buttons. Carts changed on the site since they were read say so.
+ */
+@Composable
+fun CartsBar(
+    /** In the sites' order. */
+    carts: List<CartContents>,
+    /** Sites whose cart was changed on the site since it was read (or never read). */
+    changed: List<String>,
+    /** A site whose cart was just read: the bar opens at it, then calls [onFocusShown]. */
+    focus: String?,
+    onFocusShown: () -> Unit,
+    siteName: (String) -> String,
+    busy: Boolean,
+    onRecheck: (String) -> Unit,
+    onOpenCart: (String) -> Unit,
+    onCompare: (String) -> Unit
+) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    var openSite by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(focus) {
+        if (focus != null) {
+            open = true
+            openSite = focus
+            onFocusShown()
+        }
+    }
+    val unread = changed.filter { site -> carts.none { it.providerKey == site } }
+    // Empty carts say little: one mention at the end, after the carts with something in them.
+    val empty = carts.filter { it.lines.isEmpty() && it.providerKey !in changed }
+    val filled = carts - empty.toSet()
+    val emptyNote = if (empty.isEmpty()) null else empty.joinToString(", ") { siteName(it.providerKey) } + " empty"
+    fun summary(c: CartContents): String =
+        siteName(c.providerKey) + " " + (c.bill?.let { formatRupees(it.toPay) } ?: "${c.units} item${if (c.units == 1) "" else "s"}") +
+            if (c.providerKey in changed) " (changed)" else ""
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+            .animateContentSize()
+    ) {
+        Row(
+            Modifier.fillMaxWidth().clickable { open = !open }.padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                contentDescription = if (open) "Hide the carts" else "Show the carts",
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Your carts", style = MaterialTheme.typography.labelLarge)
+                if (!open) {
+                    Text(
+                        (filled.map(::summary) + unread.map { "${siteName(it)} changed" } + listOfNotNull(emptyNote)).joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        if (!open) return@Column
+        Column(Modifier.padding(start = 34.dp, end = 12.dp, bottom = 8.dp)) {
+            filled.forEach { c ->
+                val site = c.providerKey
+                val name = siteName(site)
+                val bill = c.bill
+                Row(
+                    Modifier.fillMaxWidth().clickable { openSite = if (openSite == site) null else site }.padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
+                        Text(
+                            "${c.units} item${if (c.units == 1) "" else "s"} · read at ${timeOfDay(c.readAtMillis)}" +
+                                if (site in changed) " · changed on $name since" else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (site in changed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        bill?.let { "${formatRupees(it.toPay)} to pay" } ?: if (c.lines.isEmpty()) "empty" else "bill not read",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Icon(
+                        if (openSite == site) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                        contentDescription = null,
+                        modifier = Modifier.padding(start = 4.dp).size(18.dp)
+                    )
+                }
+                if (openSite == site) {
+                    c.lines.forEach { line ->
+                        Row(Modifier.fillMaxWidth().padding(start = 8.dp, top = 2.dp)) {
+                            Text(
+                                (if (line.count > 1) "${line.count} × " else "") + line.name +
+                                    if (line.appUnits > 0) " · app added" else "",
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            c.lineTotal(line)?.takeIf { c.pricesAreLineTotals != null || line.count == 1 }?.let {
+                                Text(formatRupees(it), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 8.dp))
+                            }
+                        }
+                    }
+                    bill?.extra?.takeIf { it > 0.5 }?.let { Hint("Charges add ${formatRupees(it)} on top of the items.") }
+                    bill?.freeDeliveryGap?.let { Hint("${formatRupees(it)} more for free delivery.") }
+                    Row(Modifier.horizontalScroll(rememberScrollState())) {
+                        TextButton(onClick = { onRecheck(site) }, enabled = !busy) { Text("Read again") }
+                        TextButton(onClick = { onOpenCart(site) }) { Text("Open cart") }
+                        if (c.lines.isNotEmpty()) TextButton(onClick = { onCompare(site) }, enabled = !busy) { Text("Compare on other sites") }
+                    }
+                }
+            }
+            unread.forEach { site ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "${siteName(site)}: changed on the site, not read yet",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { onRecheck(site) }, enabled = !busy) { Text("Read it") }
+                }
+            }
+            emptyNote?.let { Hint("$it, as last read.") }
         }
     }
 }
