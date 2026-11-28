@@ -7,9 +7,9 @@ sealed interface QuickReply {
     /** Sends [label] as the shopper's message. */
     data class Say(override val label: String) : QuickReply
 
-    /** Opens Check extra charges for the latest prices. */
+    /** Asks to fill the carts with the latest prices and read every site's bill. */
     data object CheckCharges : QuickReply {
-        override val label = "Check extra charges"
+        override val label = "Compare final bills"
     }
 
     /** Opens a site's cart, to order there. */

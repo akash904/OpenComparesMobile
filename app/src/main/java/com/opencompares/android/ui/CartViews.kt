@@ -55,24 +55,30 @@ fun CartConfirmDialog(
     emptyFirstAtStart: Boolean,
     siteName: (String) -> String,
     cartCount: (String) -> Int?,
-    onConfirm: (siteKeys: List<String>, emptyFirst: Boolean) -> Unit,
+    /**
+     * [fillWithoutAsking]: the shopper ticked "Don't ask me again", which turns auto mode on with
+     * this dialog's emptying choice.
+     */
+    onConfirm: (siteKeys: List<String>, emptyFirst: Boolean, fillWithoutAsking: Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sites = result.sites.filter { it.found.isNotEmpty() }
     val chosen = remember { mutableStateListOf<String>().apply { addAll(sites.map { it.providerKey }) } }
     var emptyFirst by remember { mutableStateOf(emptyFirstAtStart) }
+    var dontAsk by remember { mutableStateOf(false) }
+    val one = sites.size == 1
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Check extra charges") },
+        title = { Text(if (one) "Add to ${siteName(sites[0].providerKey)} cart?" else "Add to carts and compare bills?") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(
-                    "The app will add these items to each site's cart and read its bill, with delivery and other charges. " +
-                        "Nothing is ordered. The items stay in the carts until you order or remove them.",
+                    (if (one) "The app adds these items to the cart and reads the bill" else "The app adds these items to each site's cart and reads its bill") +
+                        ", with delivery and other charges. Nothing is ordered; the items stay in the cart until you order or remove them.",
                     style = MaterialTheme.typography.bodySmall
                 )
                 Spacer(Modifier.height(12.dp))
-                Text("Carts to fill", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                Text(if (one) "Cart" else "Carts to fill", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 sites.forEach { site ->
                     val key = site.providerKey
                     Spacer(Modifier.height(8.dp))
@@ -118,20 +124,43 @@ fun CartConfirmDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("Empty these carts first", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
+                        Text(if (one) "Empty the cart first" else "Empty these carts first", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
                         Text(
-                            "Takes everything out of the ticked sites' carts, items you added yourself too, so each bill shows only this list.",
+                            if (one) "Takes everything out of the cart, items you added yourself too, so the bill shows only this list."
+                            else "Takes everything out of the ticked sites' carts, items you added yourself too, so each bill shows only this list.",
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
                     Spacer(Modifier.width(8.dp))
                     Switch(checked = emptyFirst, onCheckedChange = { emptyFirst = it })
                 }
+                // Auto mode, offered where its question comes up; it can be turned off in the menu.
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    Modifier.fillMaxWidth().clickable { dontAsk = !dontAsk },
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Checkbox(checked = dontAsk, onCheckedChange = { dontAsk = it })
+                    Column(Modifier.weight(1f).padding(top = 12.dp)) {
+                        Text("Don't ask me again", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Auto mode: after each search, every site's cart is filled and its bill read without asking. Turn it off in the ⋮ menu.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(sites.map { it.providerKey }.filter { it in chosen }, emptyFirst) }, enabled = chosen.isNotEmpty()) {
-                Text(if (emptyFirst) "Empty and add" else "Add to carts")
+            TextButton(onClick = { onConfirm(sites.map { it.providerKey }.filter { it in chosen }, emptyFirst, dontAsk) }, enabled = chosen.isNotEmpty()) {
+                Text(
+                    when {
+                        emptyFirst -> "Empty and add"
+                        one -> "Add to cart"
+                        else -> "Add to carts"
+                    }
+                )
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }

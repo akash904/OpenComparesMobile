@@ -122,31 +122,32 @@ fun ContinueWithChatGptButton(
 
 /**
  * "Using ChatGPT plan" with a Manage usage link, shown near the message box while the plan
- * pays for the app's AI requests.
+ * pays for the app's AI requests. [compact] is the smaller line under the chat's message box.
  */
 @Composable
-fun ChatGptPlanLine(modifier: Modifier = Modifier) {
+fun ChatGptPlanLine(modifier: Modifier = Modifier, compact: Boolean = false) {
     val context = LocalContext.current
+    val style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
-        ChatGptLogo(size = 14.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        ChatGptLogo(size = if (compact) 12.dp else 14.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.width(6.dp))
         Text(
             "Using ChatGPT plan",
-            style = MaterialTheme.typography.labelMedium,
+            style = style,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Text(
             " · ",
-            style = MaterialTheme.typography.labelMedium,
+            style = style,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Text(
             "Manage usage",
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            style = style.copy(fontWeight = FontWeight.SemiBold),
             color = MaterialTheme.colorScheme.primary,
             modifier = Modifier
                 .clickable { openExternal(context, CHATGPT_USAGE_URL) }
-                .padding(vertical = 6.dp)
+                .padding(vertical = if (compact) 3.dp else 6.dp)
         )
     }
 }

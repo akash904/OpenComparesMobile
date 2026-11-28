@@ -54,7 +54,7 @@ class QuickRepliesTest {
             ChatEntry.ResultCard(3, r, emptyList(), emptyList())
         )
         assertEquals(
-            listOf("Check extra charges", QuickReplies.CHEAPER, "Add bread"),
+            listOf(QuickReply.CheckCharges.label, QuickReplies.CHEAPER, "Add bread"),
             labels(QuickReplies.next(entries, listOf("blinkit"), r) { it })
         )
         // Prices for a list that has changed since can't go in the carts.

@@ -985,7 +985,7 @@ class ShoppingSession(
                     .put(
                         "note",
                         "The shopper closed the dialog without filling any cart, and it is gone now. If they still want " +
-                            "the totals, they can tap Check extra charges or ask you again."
+                            "the bills, they can tap a button on the prices card or ask you again."
                     ).toString()
             }
             driver.showAllPanes()

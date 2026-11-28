@@ -44,7 +44,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -59,7 +58,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -74,6 +72,7 @@ import com.opencompares.android.shopping.CartComparison
 import com.opencompares.android.shopping.QuickReplies
 import com.opencompares.android.shopping.QuickReply
 import com.opencompares.android.shopping.SiteCart
+import com.opencompares.android.shopping.SiteTotal
 import com.opencompares.android.shopping.ChatEntry
 import com.opencompares.android.shopping.ItemChange
 import com.opencompares.android.shopping.ItemOption
@@ -202,8 +201,9 @@ fun ShoppingChat(
             emptyFirstAtStart = fillEmptyFirst,
             siteName = siteName,
             cartCount = cartCount,
-            onConfirm = { keys, emptyFirst ->
+            onConfirm = { keys, emptyFirst, fillWithoutAsking ->
                 confirming = null
+                if (fillWithoutAsking) onAutoMode(true, emptyFirst)
                 onFillCarts(result, keys, emptyFirst)
             },
             onDismiss = {
@@ -211,18 +211,6 @@ fun ShoppingChat(
                 // An agent waiting for this answer hears that no carts were filled.
                 session.declineFill()
             }
-        )
-    }
-    var autoSetup by remember { mutableStateOf(false) }
-    if (autoSetup) {
-        AutoModeDialog(
-            on = autoMode,
-            emptyFirst = autoEmptyFirst,
-            onSave = { on, emptyFirst ->
-                autoSetup = false
-                onAutoMode(on, emptyFirst)
-            },
-            onDismiss = { autoSetup = false }
         )
     }
 
@@ -298,6 +286,9 @@ fun ShoppingChat(
                                 { plan, option, _ -> session.usePick(entry.id, plan, option, siteName(option.providerKey)) }
                             } else null,
                             // Only the newest prices can go in the carts; older ones may be stale.
+                            onFillSite = if (entry.id == lastResultId && work == ShoppingWork.Idle) {
+                                { key -> confirming = entry.result.onlySites(setOf(key)) }
+                            } else null,
                             onCheckTotals = if (entry.id == lastResultId && work == ShoppingWork.Idle) {
                                 { confirming = entry.result }
                             } else null
@@ -346,57 +337,52 @@ fun ShoppingChat(
             if (compact) return@Column
             HorizontalDivider()
             if (session.list.isNotEmpty()) {
-                // With current prices the bar offers Check extra charges, so it never scrolls out of reach.
+                // The cart buttons are on the prices card; the bar only searches, when prices are missing or old.
                 ListBar(
                     items = session.list,
                     isUpdate = session.hasResults,
                     canSearch = work == ShoppingWork.Idle,
-                    onFindPrices = onFindPrices,
-                    onCheckTotals = current?.let { result -> { confirming = result } }
+                    onFindPrices = onFindPrices.takeIf { current == null }
                 )
             }
-            AutoModeRow(autoMode, autoEmptyFirst, onClick = { autoSetup = true })
+            // Auto mode is set in the menu or the fill dialog; it shows here only while it is on,
+            // because then sending does more than usual.
+            if (autoMode) AutoModeOnRow(autoEmptyFirst, onTurnOff = { onAutoMode(false, autoEmptyFirst) })
             MessageInput(enabled = signedIn, canSend = work == ShoppingWork.Idle, autoMode = autoMode, onSend = onSend)
             // OpenAI asks for this near the message box while the ChatGPT plan pays for requests.
             if (signedIn) {
-                Box(Modifier.fillMaxWidth().padding(bottom = 2.dp), contentAlignment = Alignment.Center) {
-                    ChatGptPlanLine()
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    ChatGptPlanLine(compact = true)
                 }
             }
         }
     }
 }
 
-/** The auto mode switch above the message box, saying what sending will do. */
+/** Above the message box while auto mode is on: sending fills carts, so it says so, with Turn off. */
 @Composable
-private fun AutoModeRow(on: Boolean, emptyFirst: Boolean, onClick: () -> Unit) {
-    // One line: what auto mode does is explained in its dialog.
+private fun AutoModeOnRow(emptyFirst: Boolean, onTurnOff: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 12.dp, end = 4.dp),
+        Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text("Auto mode", style = MaterialTheme.typography.labelLarge)
         Text(
-            when {
-                !on -> " · off: you confirm before carts are filled"
-                emptyFirst -> " · on: straight to carts, emptied first"
-                else -> " · on: straight to carts"
-            },
+            "Auto mode on: carts fill without asking" + if (emptyFirst) ", emptied first" else "",
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = MaterialTheme.colorScheme.primary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
-        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 40.dp) {
-            Switch(checked = on, onCheckedChange = { onClick() }, modifier = Modifier.scale(0.8f))
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 32.dp) {
+            TextButton(onClick = onTurnOff, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Turn off") }
         }
     }
 }
 
 /** Explains auto mode and asks what to do with carts that already have items. */
 @Composable
-private fun AutoModeDialog(on: Boolean, emptyFirst: Boolean, onSave: (on: Boolean, emptyFirst: Boolean) -> Unit, onDismiss: () -> Unit) {
+internal fun AutoModeDialog(on: Boolean, emptyFirst: Boolean, onSave: (on: Boolean, emptyFirst: Boolean) -> Unit, onDismiss: () -> Unit) {
     var empty by remember { mutableStateOf(emptyFirst) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -542,17 +528,16 @@ private fun changeNote(items: List<WantedItem>, diff: ListDiff?): String {
 }
 
 /**
- * The shopping list, pinned above the message box: one line with the next step, which opens
- * to show every item. With prices for the list as it is, the step is [onCheckTotals];
- * otherwise it is finding prices.
+ * The shopping list, pinned above the message box: one line, which opens to show every item.
+ * It offers to search ([onFindPrices]) only while the prices are missing or older than the list;
+ * what to do with prices is on the prices card.
  */
 @Composable
 private fun ListBar(
     items: List<WantedItem>,
     isUpdate: Boolean,
     canSearch: Boolean,
-    onFindPrices: () -> Unit,
-    onCheckTotals: (() -> Unit)?
+    onFindPrices: (() -> Unit)?
 ) {
     var open by rememberSaveable { mutableStateOf(false) }
     Column(
@@ -586,12 +571,13 @@ private fun ListBar(
                     )
                 }
             }
-            if (onCheckTotals != null) {
-                TextButton(onClick = onCheckTotals, enabled = canSearch) { Text("Check extra charges") }
-            } else {
+            if (onFindPrices != null) {
                 TextButton(onClick = onFindPrices, enabled = canSearch) {
                     Text(if (isUpdate) "Update prices" else "Find prices")
                 }
+            } else {
+                // Keeps the row the height it has with a button.
+                Spacer(Modifier.height(40.dp))
             }
         }
         if (open) {
@@ -604,12 +590,7 @@ private fun ListBar(
                         }
                     }
                 }
-                if (onCheckTotals != null) {
-                    Hint("Check extra charges adds the items to each site's cart, after you confirm, and reads the bill. Nothing is ordered.")
-                    TextButton(onClick = onFindPrices, enabled = canSearch, contentPadding = PaddingValues(0.dp)) {
-                        Text("Update prices")
-                    }
-                } else {
+                if (onFindPrices != null) {
                     Hint(
                         if (isUpdate) "Update prices searches again only for new or changed items."
                         else "Find prices searches each site for every item, with your logins and location."
@@ -703,78 +684,180 @@ private fun ResultCard(
     onView: (ItemPlan, ItemOption, similar: Boolean) -> Unit,
     /** Chooses a product for an item; null on older prices, or while busy. */
     onChoose: ((ItemPlan, ItemOption, similar: Boolean) -> Unit)?,
+    /** Asks to fill one site's cart; null on older prices, or while busy. */
+    onFillSite: ((String) -> Unit)?,
+    /** Asks to fill every site's cart, to compare the bills; null on older prices, or while busy. */
     onCheckTotals: (() -> Unit)?
 ) {
     val result = entry.result
+    // One decision first: where to buy, what it costs, why, what goes in, and one button. The
+    // other sites and every option fold away underneath.
+    val pick = headlineSite(result)
+    val withItems = result.sites.count { it.found.isNotEmpty() }
+    var open by rememberSaveable(entry.id) { mutableStateOf(false) }
     ChatCard {
-        Text("Prices for your list", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-        Hint("Item prices only. Delivery, handling and other charges show up in each site's cart.")
-        Spacer(Modifier.height(8.dp))
-        Summary(result, siteName)
-        if (onCheckTotals != null && result.sites.any { it.found.isNotEmpty() }) {
-            Spacer(Modifier.height(8.dp))
-            Button(onClick = onCheckTotals) { Text("Check extra charges") }
-            Hint("Adds the items to each site's cart, after you confirm, and reads the bill. Nothing is ordered.")
+        Headline(result, pick, siteName)
+        entry.warnings.forEach {
+            Spacer(Modifier.height(4.dp))
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
+        Spacer(Modifier.height(6.dp))
+        result.items.forEach { plan -> PickLine(plan, pick, siteName, onView) }
+        if (pick != null && onFillSite != null) {
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = { onFillSite(pick.providerKey) }) { Text("Add to ${siteName(pick.providerKey)} cart and see the bill") }
+            if (onCheckTotals != null && withItems > 1) {
+                TextButton(onClick = onCheckTotals, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                    Text("Or compare final bills on all $withItems sites")
+                }
+            }
+        } else if (onCheckTotals != null && withItems > 0) {
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = onCheckTotals) { Text(if (withItems == 1) "Add to cart and see the bill" else "Add to carts and compare bills") }
+        }
+        Hint("Prices are for the items; delivery and other charges show in the bill. Nothing is ordered.")
         if (entry.needLogin.isNotEmpty()) {
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(4.dp))
             Hint("${entry.needLogin.joinToString()} asked you to log in, so it was left out. Log in in its pane and search again.")
         }
         if (entry.needLocation.isNotEmpty()) {
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(4.dp))
             Hint("${entry.needLocation.joinToString()} asked for a delivery address, so it was left out. Use Set up in Your sites, then search again.")
         }
         if (entry.noResults.isNotEmpty()) {
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(4.dp))
             Hint("${entry.noResults.joinToString()} showed no products, so it was left out.")
         }
-        entry.reusedNote?.let {
-            Spacer(Modifier.height(6.dp))
-            Hint(it)
+        Spacer(Modifier.height(4.dp))
+        HorizontalDivider()
+        Row(
+            Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                when {
+                    open -> "Hide the comparison"
+                    result.sites.size > 1 -> "Compare all ${result.sites.size} sites and options"
+                    else -> "See every option"
+                },
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, contentDescription = null, modifier = Modifier.size(20.dp))
         }
-        entry.warnings.forEach {
-            Spacer(Modifier.height(6.dp))
-            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-        }
-        result.items.forEach { plan ->
-            Spacer(Modifier.height(10.dp))
-            HorizontalDivider()
-            Spacer(Modifier.height(6.dp))
-            ItemRows(plan, result, siteName, onView, onChoose)
+        if (open) {
+            SiteLines(result, siteName)
+            entry.reusedNote?.let {
+                Spacer(Modifier.height(4.dp))
+                Hint(it)
+            }
+            result.items.forEach { plan ->
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider()
+                Spacer(Modifier.height(6.dp))
+                ItemRows(plan, result, siteName, onView, onChoose)
+            }
         }
     }
 }
 
-@Composable
-private fun Summary(result: BasketResult, siteName: (String) -> String) {
-    val single = result.bestSingleSite
-    // The agent's suggestion leads, the same one its reply makes; the cheapest site follows when
-    // it is another one, so the shopper sees why they differ.
+/**
+ * The site the card leads with: the agent's suggestion, the same one its reply makes, or without
+ * one the cheapest site with everything. Null when the order is best split, or no site has everything.
+ */
+private fun headlineSite(result: BasketResult): SiteTotal? {
     val recommended = result.recommended
     if (recommended != null) {
-        val site = recommended.providerKey?.let { key -> result.sites.firstOrNull { it.providerKey == key } }
-        Text(
-            if (site != null) "Suggested: ${siteName(site.providerKey)}, ${formatRupees(site.subtotal)}" else "Suggested: split the order",
-            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = MaterialTheme.colorScheme.primary
-        )
-        if (recommended.reason.isNotEmpty()) Text(recommended.reason, style = MaterialTheme.typography.bodySmall)
-        if (single != null && single.providerKey != recommended.providerKey) {
+        return recommended.providerKey?.let { key -> result.sites.firstOrNull { it.providerKey == key && it.found.isNotEmpty() } }
+    }
+    return result.bestSingleSite
+}
+
+/** "Buy on Blinkit: ₹320 for both items", why, and the cheapest site when it is another one. */
+@Composable
+private fun Headline(result: BasketResult, pick: SiteTotal?, siteName: (String) -> String) {
+    val recommended = result.recommended
+    val bold = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+    when {
+        pick != null -> {
+            Text("Buy on ${siteName(pick.providerKey)}: ${formatRupees(pick.subtotal)}${coverage(pick, result)}", style = bold, color = MaterialTheme.colorScheme.primary)
+            val reason = recommended?.reason?.takeIf { it.isNotEmpty() }
+                ?: "The cheapest site with everything on your list.".takeIf { pick == result.bestSingleSite }
+            reason?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            // When the suggestion isn't the cheapest, the cheaper one shows, so the reason can be weighed.
+            val cheaper = result.bestSingleSite?.takeIf { it.providerKey != pick.providerKey && it.subtotal < pick.subtotal - 0.005 }
+            cheaper?.let {
+                Text(
+                    "Cheapest: ${siteName(it.providerKey)}, ${formatRupees(it.subtotal)}",
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
+                )
+            }
+        }
+        recommended != null -> {
+            Text("Split the order: ${formatRupees(result.cheapestSplitTotal)}", style = bold, color = MaterialTheme.colorScheme.primary)
+            if (recommended.reason.isNotEmpty()) Text(recommended.reason, style = MaterialTheme.typography.bodySmall)
+        }
+        result.items.none { it.options.isNotEmpty() } ->
+            Text("Nothing on your list was found", style = bold)
+        else -> {
+            Text("No single site has everything", style = bold)
             Text(
-                "Cheapest for everything: ${siteName(single.providerKey)}, ${formatRupees(single.subtotal)}",
-                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
+                "Cheapest by item: ${formatRupees(result.cheapestSplitTotal)} across ${result.cheapestSplit.keys.joinToString(" and ") { siteName(it) }}",
+                style = MaterialTheme.typography.bodySmall
             )
         }
-        Spacer(Modifier.height(4.dp))
-    } else if (single != null) {
-        val everything = if (result.unavailable.isEmpty()) "Everything" else "Everything that was found"
-        Text(
-            "$everything on ${siteName(single.providerKey)}: ${formatRupees(single.subtotal)}",
-            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
-        )
-    } else if (result.items.isNotEmpty()) {
-        Text("No single site has everything.", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
     }
+    if (result.unavailable.isNotEmpty()) {
+        Text("Not found anywhere: ${result.unavailable.joinToString { it.name }}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+    }
+}
+
+/** " for both items", " for all 3 items", " for 2 of 3 items"; nothing for a one-item list. */
+private fun coverage(site: SiteTotal, result: BasketResult): String {
+    val found = site.found.size
+    if (!site.complete) return " for $found of ${found + site.missing.size} items"
+    return when {
+        result.unavailable.isNotEmpty() -> " for the $found item${if (found == 1) "" else "s"} found"
+        found == 1 -> ""
+        found == 2 -> " for both items"
+        else -> " for all $found items"
+    }
+}
+
+/**
+ * One item as the headline buys it: its pick on [pick]'s site, or with no headline site, its
+ * cheapest pick and where. An item the site lacks says where else it is.
+ */
+@Composable
+private fun PickLine(plan: ItemPlan, pick: SiteTotal?, siteName: (String) -> String, onView: (ItemPlan, ItemOption, similar: Boolean) -> Unit) {
+    val option = if (pick != null) plan.options.firstOrNull { it.providerKey == pick.providerKey } else plan.cheapest
+    if (option == null) {
+        if (plan.options.isEmpty()) return
+        val elsewhere = plan.cheapest
+        Text(
+            "${plan.item.name}: not on ${pick?.let { siteName(it.providerKey) }}" +
+                (elsewhere?.let { ", ${siteName(it.providerKey)} has it for ${formatRupees(it.cost)}" } ?: ""),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.padding(vertical = 3.dp)
+        )
+        return
+    }
+    OptionRow(
+        option,
+        isCheapest = plan.hasClearCheapest && option == plan.cheapest,
+        // The item leads; the site is the headline's, unless the order is split.
+        siteName = if (pick != null) plan.item.name else "${plan.item.name} · ${siteName(option.providerKey)}",
+        onView = { onView(plan, option, false) },
+        yourPick = plan.isYourPick(option)
+    )
+}
+
+/** Every site's item total, and the cheapest split when it saves enough to be worth two orders. */
+@Composable
+private fun SiteLines(result: BasketResult, siteName: (String) -> String) {
+    val single = result.bestSingleSite
     result.sites.forEach { site ->
         val total = site.found.size + site.missing.size
         val coverage = when {
@@ -795,25 +878,24 @@ private fun Summary(result: BasketResult, siteName: (String) -> String) {
     }
     val split = result.cheapestSplit
     val saving = single?.let { it.subtotal - result.cheapestSplitTotal }
-    // Only worth a line when splitting costs less than one site, or no site has everything.
-    if (split.size > 1 && (saving == null || saving >= 0.5)) {
+    // Only worth a line when no site has everything, or splitting saves enough to pay for a second
+    // order's delivery: a few rupees less isn't.
+    if (split.size > 1 && (single == null || saving != null && saving >= splitWorthIt(single.subtotal))) {
         val sites = split.keys.joinToString(" and ") { siteName(it) }
         Spacer(Modifier.height(4.dp))
         Text(
             "Cheapest by item: ${formatRupees(result.cheapestSplitTotal)} across $sites" +
-                (saving?.takeIf { it >= 0.5 }?.let { ", ${formatRupees(it)} less before charges" } ?: ""),
+                (saving?.let { ", ${formatRupees(it)} less before charges" } ?: ""),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.primary
         )
     }
-    if (result.unavailable.isNotEmpty()) {
-        Text(
-            "Not found anywhere: ${result.unavailable.joinToString { it.name }}",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.error
-        )
-    }
 }
+
+/** The least a split must save over one site to be shown: ₹30, or a tenth of the bill when that is more. */
+internal fun splitWorthIt(singleSiteTotal: Double): Double = maxOf(SPLIT_MIN_SAVING, singleSiteTotal * 0.1)
+
+private const val SPLIT_MIN_SAVING = 30.0
 
 @Composable
 private fun ItemRows(

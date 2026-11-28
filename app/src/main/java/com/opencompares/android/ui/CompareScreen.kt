@@ -34,6 +34,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.AutoMode
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.MoreVert
@@ -76,6 +77,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.clickable
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -211,6 +215,19 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
     // The app opens on the shopping chat; the sites are one tap away underneath it.
     var showChat by rememberSaveable { mutableStateOf(true) }
     var confirmReset by remember { mutableStateOf(false) }
+    var chatMenuOpen by remember { mutableStateOf(false) }
+    var showAutoMode by remember { mutableStateOf(false) }
+    if (showAutoMode) {
+        AutoModeDialog(
+            on = viewModel.autoMode,
+            emptyFirst = viewModel.autoEmptyFirst,
+            onSave = { on, emptyFirst ->
+                showAutoMode = false
+                viewModel.setAutoMode(on, emptyFirst)
+            },
+            onDismiss = { showAutoMode = false }
+        )
+    }
     // Sites offered in the empty-carts dialog, while it is open.
     var emptyChoice by remember { mutableStateOf<List<String>?>(null) }
     emptyChoice?.let { keys ->
@@ -228,7 +245,7 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
     if (confirmReset) {
         AlertDialog(
             onDismissRequest = { confirmReset = false },
-            title = { Text("Start a new chat?") },
+            title = { Text("Start a new list?") },
             text = {
                 Text(
                     "This clears your list and the prices found so far." +
@@ -239,7 +256,7 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                 TextButton(onClick = {
                     confirmReset = false
                     viewModel.shopping.reset()
-                }) { Text("New chat") }
+                }) { Text("New list") }
             },
             dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("Cancel") } }
         )
@@ -338,24 +355,12 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            if (viewModel.shopping.canReset) {
-                                IconButton(onClick = { confirmReset = true }, modifier = Modifier.size(36.dp)) {
-                                    Icon(
-                                        Icons.Filled.RestartAlt,
-                                        contentDescription = "New chat",
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                            IconButton(onClick = { showChat = false }, modifier = Modifier.size(36.dp)) {
-                                Icon(
-                                    Icons.Filled.GridView,
-                                    contentDescription = "Show sites",
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
+                            // Named, not just an icon: the sites are the app's other half.
+                            ScreenSwitchButton(
+                                label = "Sites",
+                                icon = Icons.Filled.GridView,
+                                onClick = { showChat = false }
+                            )
                             IconButton(onClick = { showChatGpt = true }, modifier = Modifier.size(36.dp)) {
                                 // The ChatGPT mark, with a dot once the plan is connected.
                                 Box {
@@ -373,6 +378,44 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                                                 .background(CONNECTED_DOT, CircleShape)
                                         )
                                     }
+                                }
+                            }
+                            Box {
+                                IconButton(onClick = { chatMenuOpen = true }, modifier = Modifier.size(36.dp)) {
+                                    Icon(
+                                        Icons.Filled.MoreVert,
+                                        contentDescription = "More options",
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                DropdownMenu(expanded = chatMenuOpen, onDismissRequest = { chatMenuOpen = false }) {
+                                    if (viewModel.shopping.canReset) {
+                                        DropdownMenuItem(
+                                            text = { Text("New list") },
+                                            leadingIcon = { Icon(Icons.Filled.RestartAlt, contentDescription = null) },
+                                            onClick = {
+                                                chatMenuOpen = false
+                                                confirmReset = true
+                                            }
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text(if (viewModel.autoMode) "Auto mode: on" else "Auto mode: off") },
+                                        leadingIcon = { Icon(Icons.Filled.AutoMode, contentDescription = null) },
+                                        onClick = {
+                                            chatMenuOpen = false
+                                            showAutoMode = true
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Marketplaces") },
+                                        leadingIcon = { Icon(Icons.Filled.Store, contentDescription = null) },
+                                        onClick = {
+                                            chatMenuOpen = false
+                                            showSettings = true
+                                        }
+                                    )
                                 }
                             }
                         }
@@ -741,9 +784,7 @@ private fun SitesBar(
         verticalAlignment = Alignment.CenterVertically
     ) {
         CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
-            IconButton(onClick = onOpenChat, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "Shopping chat", tint = tint, modifier = Modifier.size(20.dp))
-            }
+            ScreenSwitchButton(label = "Chat", icon = Icons.AutoMirrored.Filled.Chat, onClick = onOpenChat)
             CompactSearchField(
                 value = query,
                 onValueChange = onQueryChange,
@@ -782,6 +823,27 @@ private fun SitesBar(
                 }
             }
         }
+    }
+}
+
+/**
+ * The way between the chat and the sites: a small labelled pill in each screen's bar, so the
+ * other half of the app is named, not hidden behind an icon.
+ */
+@Composable
+private fun ScreenSwitchButton(label: String, icon: ImageVector, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .height(32.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .border(1.dp, MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
+            .clickable(onClickLabel = "Show the $label", onClick = onClick)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onPrimaryContainer, maxLines = 1)
     }
 }
 

@@ -102,9 +102,10 @@ object ShoppingAgent {
         - recommend is the one site to order from, or "" to split the order, with the reason in a few words.
           Prefer the cheapest site whose picks have everything confirmed; when a cheaper site has unconfirmed
           picks, say so in the reason.
-        - After show_results, reply in 2 to 4 short sentences that recommend the same site as recommend: what you
-          picked and why, the close alternatives, and anything to check. Plain text, no markdown. Refer to products
-          by name, not by id.
+        - After show_results, reply in 1 or 2 short sentences: the same site as recommend and the one thing worth
+          knowing (a cheaper site's catch, something unconfirmed). The prices card under your reply already shows
+          every price, pick and site, so don't repeat them. Plain text, no markdown. Refer to products by name, not
+          by id.
         - Prices and facts come only from tool results and the app state. Never invent listings, ids or prices.
 
         Carts and bills:
