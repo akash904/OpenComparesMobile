@@ -68,6 +68,21 @@ class CartTest {
     }
 
     @Test
+    fun flipkartMinutesProductsOpenTheMinutesTab() {
+        val cart = "https://www.flipkart.com/viewcart?marketplace=FLIPKART"
+        val minutes = "https://www.flipkart.com/x/p/itm1?pid=A&marketplace=HYPERLOCAL&q=trimmer"
+        val main = "https://www.flipkart.com/y/p/itm2?pid=B&marketplace=FLIPKART"
+        assertEquals("https://www.flipkart.com/viewcart?marketplace=HYPERLOCAL", cartTab(cart, listOf(minutes)))
+        assertEquals(cart, cartTab(cart, listOf(main)))
+        // Mixed, unknown or nothing added: the site's own cart page.
+        assertEquals(cart, cartTab(cart, listOf(minutes, main)))
+        assertEquals(cart, cartTab(cart, listOf(minutes, "https://www.flipkart.com/z/p/itm3")))
+        assertEquals(cart, cartTab(cart, emptyList()))
+        // A cart page without tabs stays as it is.
+        assertEquals("https://www.amazon.in/gp/cart/view.html", cartTab("https://www.amazon.in/gp/cart/view.html", listOf(minutes)))
+    }
+
+    @Test
     fun noBillOnThePageIsNull() {
         assertNull(BillParser.parse(JSONObject("""{"found":false,"rows":[],"toPay":null}""")))
     }

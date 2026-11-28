@@ -313,7 +313,7 @@ class ShoppingSession(
             return
         }
         if (auto.emptyFirst) {
-            clearCarts(driver, sites, "Emptied the carts first:")
+            clearCarts(driver, sites, "Emptied the carts first:") { planned(result, it) }
         } else {
             // Take back what the app put in earlier for items that are off the list or changed.
             val removals = CartSync.removals(owned, result)
@@ -446,7 +446,7 @@ class ShoppingSession(
         if (work != ShoppingWork.Idle || siteKeys.isEmpty()) return
         job = scope.launch {
             try {
-                if (emptyFirst) clearCarts(driver, siteKeys, "Emptied the carts first:")
+                if (emptyFirst) clearCarts(driver, siteKeys, "Emptied the carts first:") { planned(result, it) }
                 fill(driver, result, siteKeys)
             } catch (e: CancellationException) {
                 throw e
@@ -540,7 +540,7 @@ class ShoppingSession(
         if (work != ShoppingWork.Idle || siteKeys.isEmpty()) return
         job = scope.launch {
             try {
-                clearCarts(driver, siteKeys, "Carts:")
+                clearCarts(driver, siteKeys, "Carts:", ::lastAdded)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -551,8 +551,16 @@ class ShoppingSession(
         }
     }
 
-    /** Empties the sites' carts at the same time, then says how each went under [title]. */
-    private suspend fun clearCarts(driver: PaneDriver, siteKeys: List<String>, title: String) = coroutineScope {
+    /**
+     * Empties the sites' carts at the same time, then says how each went under [title]. On a site
+     * with several cart tabs (Flipkart), the tab emptied is the one [products] go to.
+     */
+    private suspend fun clearCarts(
+        driver: PaneDriver,
+        siteKeys: List<String>,
+        title: String,
+        products: (String) -> List<Offer>
+    ) = coroutineScope {
         val show = progressShower(driver, "Emptying carts")
         val done = java.util.Collections.synchronizedList(mutableListOf<EmptiedCart>())
         fun report(heading: String) {
@@ -566,7 +574,7 @@ class ShoppingSession(
             siteKeys.map { site ->
                 show(site, "waiting")
                 async {
-                    clearCart(driver, site) { step -> show(site, step) }.also {
+                    clearCart(driver, site, products(site)) { step -> show(site, step) }.also {
                         done += it
                         siteActivity[site] = if (it.problem == null && it.left == 0) SiteActivity("Emptied", SiteActivity.State.Done)
                         else SiteActivity("${it.left} items left", SiteActivity.State.NeedsYou)
@@ -634,9 +642,9 @@ class ShoppingSession(
     }
 
     /** Takes every item out of one site's cart, reporting each step through [show]. */
-    private suspend fun clearCart(driver: PaneDriver, site: String, show: (String) -> Unit): EmptiedCart {
+    private suspend fun clearCart(driver: PaneDriver, site: String, products: List<Offer>, show: (String) -> Unit): EmptiedCart {
         show("opening the cart")
-        if (!openCart(driver, site)) return EmptiedCart(site, 0, 0, problem = "the app doesn't know its cart page.")
+        if (!openCart(driver, site, products)) return EmptiedCart(site, 0, 0, problem = "the app doesn't know its cart page.")
         // Cart pages draw their lines a moment after loading; an empty cart says so instead.
         var lines: CartLines? = null
         var emptyReads = 0
@@ -952,24 +960,25 @@ class ShoppingSession(
         return runCatching { CardState.parse(JSONObject(raw)) }.getOrNull()
     }
 
-    /**
-     * Opens the site's cart page and waits for it to load. On Flipkart, products from Flipkart
-     * Minutes (links with "marketplace=HYPERLOCAL") show up in search too, and go to the Minutes
-     * tab of the cart: when all of [products] come from one other marketplace, open its tab.
-     */
-    private suspend fun openCart(driver: PaneDriver, site: String, products: List<Offer> = emptyList()): Boolean {
-        val url = driver.cartUrl(site)?.let { cartTab(it, products) } ?: return false
+    /** Opens the site's cart page, the tab that holds [products] (see [cartTab]), and waits for it to load. */
+    private suspend fun openCart(driver: PaneDriver, site: String, products: List<Offer>): Boolean {
+        val url = driver.cartUrl(site)?.let { cartTab(it, products.map { p -> p.link }) } ?: return false
         val loadsBefore = driver.loads(site)
         driver.navigate(site, url)
         withTimeoutOrNull(PAGE_LOAD_TIMEOUT_MS) { snapshotFlow { driver.loads(site) }.first { it > loadsBefore } }
         return true
     }
 
-    private fun cartTab(url: String, products: List<Offer>): String {
-        val own = MARKETPLACE_RE.find(url)?.groupValues?.get(1) ?: return url
-        val theirs = products.mapNotNull { o -> o.link?.let { MARKETPLACE_RE.find(it)?.groupValues?.get(1) } }.distinct()
-        return if (theirs.size == 1 && products.all { it.link != null }) url.replace("marketplace=$own", "marketplace=${theirs[0]}") else url
-    }
+    /** The cart page to show for [site]: the tab holding what the app last put in its cart. */
+    fun cartPage(site: String, url: String): String = cartTab(url, lastAdded(site).map { it.link })
+
+    /** What the app put in [site]'s cart in the last fill. */
+    private fun lastAdded(site: String): List<Offer> =
+        lastComparison?.carts?.firstOrNull { it.providerKey == site }?.items?.filter { it.inCart > 0 }?.map { it.offer }.orEmpty()
+
+    /** The listings a fill will put in [site]'s cart. */
+    private fun planned(result: BasketResult, site: String): List<Offer> =
+        result.items.mapNotNull { plan -> plan.options.firstOrNull { it.providerKey == site }?.offer }
 
     /** A cart page's bill, or that the page said the cart is empty. */
     private class BillRead(val bill: Bill?, val empty: Boolean)
@@ -1173,7 +1182,6 @@ class ShoppingSession(
         private const val LOGIN_PROBLEM = "The site asked you to log in."
         private const val LOCATION_PROBLEM = "The site asked for a delivery address."
         private const val BILL_SCRIPT = "bill_reader.js"
-        private val MARKETPLACE_RE = Regex("[?&]marketplace=([A-Za-z_]+)")
         /** Prices on quick-commerce sites change often; older results are searched again. */
         private const val CACHE_MS = 20 * 60 * 1000L
         /** A login or address wall may be gone by then, e.g. Instamart's, which comes and goes. */

@@ -98,6 +98,21 @@ data class CardState(
     }
 }
 
+/**
+ * The cart page for products with these [links]. On Flipkart, products from Flipkart Minutes
+ * (links with "marketplace=HYPERLOCAL") show up in search too, and go to the Minutes tab of the
+ * cart: when all of them come from one marketplace other than [url]'s, that tab's page.
+ */
+fun cartTab(url: String, links: List<String?>): String {
+    val own = MARKETPLACE_RE.find(url)?.groupValues?.get(1) ?: return url
+    // One marketplace for all of them; a link without one, or two different ones, keep the page.
+    val theirs = links.map { link -> link?.let { MARKETPLACE_RE.find(it)?.groupValues?.get(1) } }
+        .distinct().singleOrNull() ?: return url
+    return url.replace("marketplace=$own", "marketplace=$theirs")
+}
+
+private val MARKETPLACE_RE = Regex("[?&]marketplace=([A-Za-z_]+)")
+
 /** A point on a page, in the page's own pixels, and the page's size in them. */
 data class PageTap(val x: Float, val y: Float, val pageWidth: Float, val pageHeight: Float)
 

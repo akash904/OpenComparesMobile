@@ -378,7 +378,7 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
     /** Shows a site's cart full screen, to check out there; without a known cart page, the site itself. */
     fun openCart(key: String) {
         val provider = providers.firstOrNull { it.key == key } ?: return
-        provider.cartUrl?.let { url -> updatePane(key) { it.navigate(url) } }
+        provider.cartUrl?.let { url -> updatePane(key) { it.navigate(shopping.cartPage(key, url)) } }
         fullScreenPane = key
     }
 
