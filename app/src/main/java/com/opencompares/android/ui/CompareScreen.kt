@@ -531,7 +531,11 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                     compact = watching,
                     onShowChat = { watchClosed = true },
                     onWatch = if (paneWork && !watching) {
-                        { watchClosed = false }
+                        {
+                            watchClosed = false
+                            // The sites show as the strip, not as one site full screen.
+                            viewModel.exitFullscreen()
+                        }
                     } else null,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)

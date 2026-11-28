@@ -347,6 +347,9 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
      * a changed list goes on to filled carts and real totals.
      */
     fun sendShopping(store: PaneWebViewStore, text: String) {
+        // The assistant may search or read pages, which needs every pane on screen (under the
+        // chat); a site left full screen would also keep the shopper from watching the run.
+        fullScreenPane = null
         shopping.send(text, paneDriver(store), if (autoMode) AutoRun(autoEmptyFirst) else null)
     }
 
