@@ -1221,16 +1221,20 @@ class ShoppingSession(
         var last: PageOffers? = null
         repeat(MAX_READS) {
             delay(READ_INTERVAL_MS)
-            val page = (reader.read(key, driver.view(key)) as? PaneReadResult.Read)?.page
+            val raw = (reader.read(key, driver.view(key)) as? PaneReadResult.Read)?.page
             val previous = last
-            if (page != null && previous != null && settled(previous, page)) {
-                if (debugLog) Log.d(TAG, "$key '$query': ${page.offers.size} offers, login=${page.needsLogin}")
-                return if (page.offers.count { it.link != null } in 1 until FEW_OFFERS) more(driver, key, page) else page
+            if (raw != null && previous != null && settled(previous, raw)) {
+                // Listings from the site's other store (Flipkart Minutes) are left out; when they
+                // were most of what showed, swipe for the site's own.
+                val page = withoutOtherStore(raw)
+                if (debugLog) Log.d(TAG, "$key '$query': ${page.offers.size} offers (${raw.offers.size - page.offers.size} from its other store), login=${page.needsLogin}")
+                val linked = page.offers.count { it.link != null }
+                return if (raw.offers.any { it.link != null } && linked < FEW_OFFERS) more(driver, key, page) else page
             }
-            last = page
+            last = raw
         }
         if (debugLog) Log.d(TAG, "$key '$query': unsettled, ${last?.offers?.size} offers")
-        return last
+        return last?.let(::withoutOtherStore)
     }
 
     /**
@@ -1243,13 +1247,24 @@ class ShoppingSession(
         if (page.needsLogin || page.needsLocation) return page
         val view = driver.view(key) ?: return page
         if (view.height == 0) return page
-        repeat(MORE_SWIPES) {
-            swipeUp(view)
-            delay(SWIPE_SETTLE_MS)
+        // Flipkart can list a dozen Flipkart Minutes products before its own: swipe in rounds
+        // until enough of the site's own show, or the list stops changing.
+        var found = page
+        var seen: List<String>? = null
+        for (round in 0 until MAX_SWIPE_ROUNDS) {
+            repeat(MORE_SWIPES) {
+                swipeUp(view)
+                delay(SWIPE_SETTLE_MS)
+            }
+            val raw = (reader.read(key, driver.view(key)) as? PaneReadResult.Read)?.page ?: break
+            found = mergedPages(found, withoutOtherStore(raw))
+            if (found.offers.count { it.link != null } >= FEW_OFFERS) break
+            val names = raw.offers.map { it.name }
+            if (names == seen) break
+            seen = names
         }
-        val after = (reader.read(key, driver.view(key)) as? PaneReadResult.Read)?.page ?: return page
-        if (debugLog) Log.d(TAG, "$key after swiping: ${after.offers.size} offers")
-        return if (after.offers.size > page.offers.size) after else page
+        if (debugLog) Log.d(TAG, "$key after swiping: ${found.offers.size} offers")
+        return found
     }
 
     /**
@@ -1319,6 +1334,8 @@ class ShoppingSession(
         /** Fewer linked results than this on a page, and the pane is swiped for more. */
         private const val FEW_OFFERS = 6
         private const val MORE_SWIPES = 3
+        /** Rounds of [MORE_SWIPES] at most, while too few of a site's own results show. */
+        private const val MAX_SWIPE_ROUNDS = 4
         private const val SWIPE_MOVES = 12
         private const val SWIPE_MOVE_MS = 16L
         private const val SWIPE_SETTLE_MS = 1_200L

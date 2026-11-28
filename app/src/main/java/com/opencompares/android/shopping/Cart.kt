@@ -1,6 +1,7 @@
 package com.opencompares.android.shopping
 
 import com.opencompares.android.prices.Offer
+import com.opencompares.android.prices.PageOffers
 import org.json.JSONObject
 import java.util.Locale
 
@@ -133,6 +134,30 @@ fun cartTab(url: String, links: List<String?>): String {
 }
 
 private val MARKETPLACE_RE = Regex("[?&]marketplace=([A-Za-z_]+)")
+
+/**
+ * Listings a site's search mixes in from its quick-delivery store, which has its own cart and
+ * its own site in the app: Flipkart's results start with Flipkart Minutes products. By site key.
+ */
+private val OTHER_STORE = mapOf("flipkart" to Regex("[?&]marketplace=HYPERLOCAL", RegexOption.IGNORE_CASE))
+
+/** [page] without the listings of the site's other store (see [OTHER_STORE]); listings without a link stay. */
+fun withoutOtherStore(page: PageOffers): PageOffers {
+    val other = OTHER_STORE[page.providerKey] ?: return page
+    val kept = page.offers.filter { o -> o.link?.let { !other.containsMatchIn(it) } ?: true }
+    return if (kept.size == page.offers.size) page else page.copy(offers = kept)
+}
+
+/**
+ * [page] with the listings of a later read of it ([later]) that it doesn't have yet, after its
+ * own. A long list (Flipkart's) drops cards scrolled far off, so each read sees only part of it.
+ */
+fun mergedPages(page: PageOffers, later: PageOffers): PageOffers {
+    val known = page.offers.map { it.name to it.link }.toHashSet()
+    val added = later.offers.filter { (it.name to it.link) !in known }
+    if (added.isEmpty()) return page
+    return page.copy(offers = page.offers + added, scannedPrices = maxOf(page.scannedPrices, later.scannedPrices), readAtMillis = later.readAtMillis)
+}
 
 /** A point on a page, in the page's own pixels, and the page's size in them. */
 data class PageTap(val x: Float, val y: Float, val pageWidth: Float, val pageHeight: Float)

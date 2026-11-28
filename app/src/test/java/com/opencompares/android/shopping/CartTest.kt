@@ -292,6 +292,24 @@ class CartTest {
     }
 
     @Test
+    fun flipkartSearchLeavesOutFlipkartMinutes() {
+        val minutes = offer("PHILIPS BT3101/15", 1299.0, "1 pc").copy(link = "https://www.flipkart.com/philips/p/itm1?pid=A&marketplace=HYPERLOCAL")
+        val main = offer("PHILIPS QP1424", 1499.0, "1 pc").copy(link = "https://www.flipkart.com/philips/p/itm2?pid=B&marketplace=FLIPKART")
+        val advert = offer("PHILIPS advert", 999.0, "1 pc")
+        val kept = withoutOtherStore(page("flipkart", minutes, main, advert))
+        assertEquals(listOf("PHILIPS QP1424", "PHILIPS advert"), kept.offers.map { it.name })
+        // Flipkart Minutes' own site keeps them, and other sites are left as they are.
+        assertEquals(3, withoutOtherStore(page("flipkart_minutes", minutes, main, advert)).offers.size)
+        assertEquals(1, withoutOtherStore(page("amazon", minutes)).offers.size)
+
+        // Reads further down the list add what they newly show, after what was seen before.
+        val more = offer("PHILIPS BT3201", 1199.0, "1 pc").copy(link = "https://www.flipkart.com/p/itm3?marketplace=FLIPKART")
+        val merged = mergedPages(page("flipkart", main), page("flipkart", main, more))
+        assertEquals(listOf("PHILIPS QP1424", "PHILIPS BT3201"), merged.offers.map { it.name })
+        assertEquals(merged, mergedPages(merged, page("flipkart", more)))
+    }
+
+    @Test
     fun freeDeliveryGapIsWhatIsLeftToBuy() {
         val paying = Bill(listOf(BillLine("Item Total", 180.0), BillLine("Discount", -20.0), BillLine("Delivery Fee", 30.0)), 190.0, 199.0)
         // Items at 160 after the discount, so 39 more for free delivery.
