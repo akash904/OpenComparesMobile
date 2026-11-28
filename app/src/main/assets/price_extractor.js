@@ -18,7 +18,7 @@
   var ETA_RE = /\b\d{1,3}\s?(?:mins?|minutes|hrs?|hours)\b/i;
   var OOS_RE = /out of stock|sold out|notify me|currently unavailable|not available/i;
   var ADD_RE = /^(?:add|add to cart|add to bag|\+ ?add|add\s*\+)$/i;
-  var NOISE_LINE_RE = /^(?:add|add to cart|add to bag|sponsored|ad|bestseller|new|off|options?|\d+ options?|view similar|save for later|buy now|notify me|\+|−|-)$/i;
+  var NOISE_LINE_RE = /^(?:add|add to cart|add to bag|sponsored|ad|bestseller|new|off|options?|\d+ options?|view similar|save for later|buy now|notify(?: me)?|sold out|\+|−|-)$/i;
   // Cart and checkout bars carry a price but are not products.
   var NOT_A_PRODUCT_RE = /^(?:view cart|go to cart|cart|proceed|checkout|place order|pay|total|subtotal|bill details|item total|unlock free delivery|get free delivery|free delivery)\b/i;
   var QTY_ALL_RE = new RegExp(QTY_RE.source, "gi");
@@ -137,10 +137,17 @@
     return !/^[\d.,\s()★☆%]+$/.test(line); // ratings, counts
   }
 
+  // A short label such as a brand: a few words at most.
+  function labelLike(line) {
+    return line.length <= 24 && line.split(/\s+/).length <= 3;
+  }
+
   // The name is the most prominent text in the card: largest type, then boldest, then longest.
-  // Instamart, for one, puts a longer description under the name in smaller type.
+  // Instamart, for one, puts a longer description under the name in smaller type. Zepto puts a
+  // short bold brand over the name in the same size on some cards ("Shimmers" over "Christmas
+  // Tree Gift Box"); the name is then the brand followed by that longer line.
   function pickName(card, lines) {
-    var best = "", bestScore = null, els = [];
+    var best = "", bestScore = null, els = [], candidates = [];
     var walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {
       var el = walker.currentNode.parentElement;
@@ -150,11 +157,22 @@
       if (line.indexOf("\n") >= 0 || !nameLike(line) || !visible(el)) continue;
       var cs = getComputedStyle(el);
       var score = [Math.round((parseFloat(cs.fontSize) || 0) * 2), parseInt(cs.fontWeight, 10) || 400, line.length];
+      candidates.push({ line: line, score: score });
       if (!bestScore || score[0] > bestScore[0] ||
           score[0] === bestScore[0] && (score[1] > bestScore[1] || score[1] === bestScore[1] && score[2] > bestScore[2])) {
         best = line;
         bestScore = score;
       }
+    }
+    if (best && labelLike(best)) {
+      var under = "";
+      for (var k = 0; k < candidates.length; k++) {
+        var c = candidates[k];
+        if (c.score[0] === bestScore[0] && c.score[1] < bestScore[1] && !labelLike(c.line) && c.line.length > under.length) {
+          under = c.line;
+        }
+      }
+      if (under) return under.toLowerCase().indexOf(best.toLowerCase()) >= 0 ? under : best + " " + under;
     }
     if (best) return best;
     for (var j = 0; j < lines.length; j++) {
