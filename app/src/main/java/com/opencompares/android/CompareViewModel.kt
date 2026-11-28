@@ -350,10 +350,10 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
         shopping.findBestPrices(paneDriver(store))
     }
 
-    /** Puts each confirmed site's items in its cart and reads the real bills. */
-    fun fillCarts(store: PaneWebViewStore, result: BasketResult, siteKeys: List<String>) {
+    /** Puts each confirmed site's items in its cart and reads the real bills, emptying the carts first if asked. */
+    fun fillCarts(store: PaneWebViewStore, result: BasketResult, siteKeys: List<String>, emptyFirst: Boolean) {
         fullScreenPane = null
-        shopping.fillCarts(paneDriver(store), result, siteKeys)
+        shopping.fillCarts(paneDriver(store), result, siteKeys, emptyFirst)
     }
 
     /** Takes back out what the app put in one site's cart. */

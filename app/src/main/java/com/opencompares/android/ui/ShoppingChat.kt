@@ -79,7 +79,8 @@ fun ShoppingChat(
     onSignIn: () -> Unit,
     onFindPrices: () -> Unit,
     onOpenOffer: (providerKey: String, url: String) -> Unit,
-    onFillCarts: (BasketResult, List<String>) -> Unit,
+    /** Fills these sites' carts with the result, emptying them first if asked. */
+    onFillCarts: (BasketResult, List<String>, emptyFirst: Boolean) -> Unit,
     onOpenCart: (String) -> Unit,
     onEmptyAdded: (SiteCart) -> Unit,
     /** Asks to empty these sites' carts completely. */
@@ -111,9 +112,9 @@ fun ShoppingChat(
             result = result,
             siteName = siteName,
             cartCount = cartCount,
-            onConfirm = { keys ->
+            onConfirm = { keys, emptyFirst ->
                 confirming = null
-                onFillCarts(result, keys)
+                onFillCarts(result, keys, emptyFirst)
             },
             onDismiss = { confirming = null }
         )

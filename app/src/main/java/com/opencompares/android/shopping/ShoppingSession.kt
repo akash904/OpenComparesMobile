@@ -361,12 +361,14 @@ class ShoppingSession(
 
     /**
      * Puts each chosen site's items in its cart, then reads the site's real bill. Only the
-     * sites the shopper confirmed are touched, one at a time; nothing is ever ordered.
+     * sites the shopper confirmed are touched; nothing is ever ordered. With [emptyFirst],
+     * those carts are emptied first, so their bills show only the list.
      */
-    fun fillCarts(driver: PaneDriver, result: BasketResult, siteKeys: List<String>) {
+    fun fillCarts(driver: PaneDriver, result: BasketResult, siteKeys: List<String>, emptyFirst: Boolean = false) {
         if (work != ShoppingWork.Idle || siteKeys.isEmpty()) return
         job = scope.launch {
             try {
+                if (emptyFirst) clearCarts(driver, siteKeys, "Emptied the carts first:")
                 fill(driver, result, siteKeys)
             } catch (e: CancellationException) {
                 throw e

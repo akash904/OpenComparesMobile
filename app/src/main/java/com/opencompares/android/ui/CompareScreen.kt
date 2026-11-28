@@ -417,7 +417,7 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                         viewModel.openOffer(key, url)
                         showChat = false
                     },
-                    onFillCarts = { result, keys -> viewModel.fillCarts(store, result, keys) },
+                    onFillCarts = { result, keys, emptyFirst -> viewModel.fillCarts(store, result, keys, emptyFirst) },
                     onOpenCart = { key ->
                         viewModel.openCart(key)
                         showChat = false

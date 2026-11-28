@@ -20,8 +20,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,19 +37,21 @@ import com.opencompares.android.shopping.ChargeKind
 import com.opencompares.android.shopping.SiteCart
 
 /**
- * Asks which sites' carts the app may fill. Every site with items starts ticked; the
- * shopper sees exactly what goes where, and that nothing is ordered.
+ * Asks which sites' carts the app may fill, and whether to empty them first. Every site with
+ * items starts ticked; the shopper sees exactly what goes where, and that nothing is ordered.
+ * Emptying starts off, since it also takes out what the shopper put in the carts themselves.
  */
 @Composable
 fun CartConfirmDialog(
     result: BasketResult,
     siteName: (String) -> String,
     cartCount: (String) -> Int?,
-    onConfirm: (List<String>) -> Unit,
+    onConfirm: (siteKeys: List<String>, emptyFirst: Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sites = result.sites.filter { it.found.isNotEmpty() }
     val chosen = remember { mutableStateListOf<String>().apply { addAll(sites.map { it.providerKey }) } }
+    var emptyFirst by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Check real totals") },
@@ -79,8 +84,10 @@ fun CartConfirmDialog(
                                 style = MaterialTheme.typography.bodySmall
                             )
                             cartCount(key)?.takeIf { it > 0 }?.let { n ->
+                                val items = "$n item${if (n == 1) "" else "s"}"
                                 Text(
-                                    "Its cart already has $n item${if (n == 1) "" else "s"}; they'll be in the bill too.",
+                                    if (emptyFirst && key in chosen) "Its cart has $items; they'll be taken out first."
+                                    else "Its cart already has $items; they'll be in the bill too.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.error
                                 )
@@ -88,11 +95,26 @@ fun CartConfirmDialog(
                         }
                     }
                 }
+                Spacer(Modifier.height(8.dp))
+                HorizontalDivider()
+                Row(
+                    Modifier.fillMaxWidth().clickable { emptyFirst = !emptyFirst },
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Checkbox(checked = emptyFirst, onCheckedChange = { emptyFirst = it })
+                    Column(Modifier.weight(1f).padding(top = 12.dp)) {
+                        Text("Empty these carts first", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
+                        Text(
+                            "Takes everything out of the ticked sites' carts, items you added yourself too, so each bill shows only this list.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(sites.map { it.providerKey }.filter { it in chosen }) }, enabled = chosen.isNotEmpty()) {
-                Text("Add to carts")
+            TextButton(onClick = { onConfirm(sites.map { it.providerKey }.filter { it in chosen }, emptyFirst) }, enabled = chosen.isNotEmpty()) {
+                Text(if (emptyFirst) "Empty and add" else "Add to carts")
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
