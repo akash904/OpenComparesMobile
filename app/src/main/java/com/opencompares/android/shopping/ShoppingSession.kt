@@ -12,7 +12,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import com.opencompares.android.chatgpt.ChatGptAccount
+import com.opencompares.android.agent.AgentLoop
+import com.opencompares.android.agent.AgentTool
 import com.opencompares.android.chatgpt.SiwcApiException
+import org.json.JSONArray
 import com.opencompares.android.prices.Offer
 import com.opencompares.android.prices.formatRupees
 import com.opencompares.android.web.PageScripts
@@ -253,6 +256,10 @@ class ShoppingSession(
         work = ShoppingWork.Thinking
         job = scope.launch {
             try {
+                if (debugLog && text == TOOL_TEST) {
+                    toolTest()
+                    return@launch
+                }
                 val (changed, turn) = converse(text, driver)
                 val sitesChanged = useSites(driver, turn)
                 act(driver, turn, changed, sitesChanged, auto)
@@ -263,6 +270,38 @@ class ShoppingSession(
             } finally {
                 work = ShoppingWork.Idle
             }
+        }
+    }
+
+    /**
+     * Debug builds: checks that ChatGPT plan usage takes tool calls, with one made-up tool, and
+     * says in the chat what happened at each step.
+     */
+    private suspend fun toolTest() {
+        val log = StringBuilder("Tool test:")
+        val tool = AgentTool(
+            name = "get_price",
+            description = "Looks up the price of a grocery item on one site.",
+            parameters = JSONObject(
+                """{"type":"object","properties":{"item":{"type":"string","description":"The item"},"site":{"type":"string","description":"The site"}},"required":["item","site"],"additionalProperties":false}"""
+            )
+        ) { args -> JSONObject().put("item", args.optString("item")).put("site", args.optString("site")).put("price", 129).toString() }
+        var turns = 0
+        val loop = AgentLoop(listOf(tool), turn = { input, tools ->
+            turns++
+            chatGpt.turn("You are testing tools. Use get_price, then answer in one short sentence.", input, tools).also { t ->
+                log.append("\nTurn ").append(turns).append(": ").append(t.items.joinToString { it.optString("type") }.ifEmpty { "no items" })
+                if (debugLog) Log.d(TAG, "tool test turn $turns: ${t.items.joinToString { it.toString().take(300) }}")
+            }
+        }, maxTurns = 4)
+        try {
+            val input = JSONArray().put(JSONObject().put("role", "user").put("content", "What does basmati rice cost on Blinkit?"))
+            val result = loop.run(input)
+            result.steps.forEach { log.append("\nCalled ").append(it.tool).append(" ").append(it.args) }
+            log.append(if (result.finished) "\nAnswer: ${result.text}" else "\nStopped after $turns turns.")
+            add { ChatEntry.FromAssistant(it, log.toString()) }
+        } catch (e: SiwcApiException) {
+            add { ChatEntry.FromAssistant(it, "$log\nFailed: ${e.code ?: e.httpStatus} ${e.message}", isError = true) }
         }
     }
 
@@ -1371,6 +1410,8 @@ class ShoppingSession(
         private const val PANE_POLL_MS = 200L
         private const val READ_INTERVAL_MS = 1_500L
         private const val MAX_READS = 8
+        /** A debug-build chat message that checks tool calls through ChatGPT plan usage. */
+        private const val TOOL_TEST = "/tooltest"
         const val NOW_ONLY_PROBLEM = "Only Amazon Now delivers it here, into its own cart, so it wasn't added. Turn on the Amazon Now site to compare it there."
         /** Reads of a cart page's units after its bill, looking for two that agree. */
         private const val UNIT_READS = 4

@@ -16,6 +16,12 @@ sealed interface StreamEvent {
 class SseParser {
     private val data = StringBuilder()
 
+    /**
+     * Every finished output item, in order: messages, tool calls, and reasoning. With `store:
+     * false` nothing is kept at OpenAI, so a tool-using turn sends these back with its results.
+     */
+    val outputItems = mutableListOf<JSONObject>()
+
     fun feed(line: String): StreamEvent? {
         if (line.isEmpty()) return flush()
         if (line.startsWith(":")) return null // comment / keep-alive
@@ -36,7 +42,18 @@ class SseParser {
         val json = runCatching { JSONObject(payload) }.getOrNull() ?: return null
         return when (json.optString("type")) {
             "response.output_text.delta" -> StreamEvent.TextDelta(json.optString("delta"))
-            "response.completed" -> StreamEvent.Completed
+            "response.output_item.done" -> {
+                json.optJSONObject("item")?.let { outputItems += it }
+                null
+            }
+            "response.completed" -> {
+                // Normally every item came as output_item.done; otherwise take them from here.
+                if (outputItems.isEmpty()) {
+                    val output = json.optJSONObject("response")?.optJSONArray("output")
+                    for (i in 0 until (output?.length() ?: 0)) output!!.optJSONObject(i)?.let { outputItems += it }
+                }
+                StreamEvent.Completed
+            }
             "response.failed" -> {
                 val error = json.optJSONObject("response")?.optJSONObject("error")
                 StreamEvent.Failed(error?.optString("code")?.ifEmpty { null }, error?.optString("message")?.ifEmpty { null })

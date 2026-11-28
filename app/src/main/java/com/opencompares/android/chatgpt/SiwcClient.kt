@@ -36,6 +36,12 @@ data class ModelInfo(val slug: String, val displayName: String)
  * Talks to OpenAI's auth server and API for the ChatGPT plan-usage flow.
  * Never logs or puts tokens in URLs.
  */
+/** One streamed model turn: what it said, and every output item (messages, tool calls, reasoning). */
+class ResponseTurn(val text: String, val items: List<JSONObject>) {
+    /** The tool calls the model made in this turn, in order. */
+    val toolCalls: List<JSONObject> get() = items.filter { it.optString("type") == "function_call" }
+}
+
 class SiwcClient {
 
     suspend fun exchangeCode(pending: PendingAuthorization, clientId: String, code: String): TokenResponse =
@@ -107,13 +113,32 @@ class SiwcClient {
         input: JSONArray,
         instructions: String? = null,
         onDelta: (String) -> Unit = {}
-    ): String = withContext(Dispatchers.IO) {
+    ): String = streamTurn(accessToken, model, input, instructions, tools = null, onDelta = onDelta).text
+
+    /**
+     * Streams one Responses API call that may offer [tools] (function definitions) and returns
+     * its text and every output item. Nothing is stored at OpenAI (`store: false`), so the
+     * caller sends the items back with any tool results; reasoning comes back encrypted for that.
+     */
+    suspend fun streamTurn(
+        accessToken: String,
+        model: String,
+        input: JSONArray,
+        instructions: String? = null,
+        tools: JSONArray? = null,
+        onDelta: (String) -> Unit = {}
+    ): ResponseTurn = withContext(Dispatchers.IO) {
         val body = JSONObject()
             .put("model", model)
             .put("input", input)
             .put("store", false)
             .put("stream", true)
         if (instructions != null) body.put("instructions", instructions)
+        if (tools != null && tools.length() > 0) {
+            body.put("tools", tools)
+            body.put("tool_choice", "auto")
+            body.put("include", JSONArray().put("reasoning.encrypted_content"))
+        }
 
         val conn = open("${SiwcConfig.API_BASE}/responses", "POST").apply {
             setRequestProperty("Authorization", "Bearer $accessToken")
@@ -146,7 +171,7 @@ class SiwcClient {
         }
         conn.disconnect()
         if (!completed) throw SiwcApiException(200, null, "The response ended before it completed.")
-        text.toString()
+        ResponseTurn(text.toString(), parser.outputItems.toList())
     }
 
     private suspend fun postForm(url: String, form: Map<String, String>, expectJson: Boolean = true): JSONObject =

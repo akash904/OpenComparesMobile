@@ -174,6 +174,17 @@ class ChatGptAccount private constructor(private val appContext: Context) {
         return client.streamText(token, model, userInput(prompt), instructions, onDelta)
     }
 
+    /**
+     * One step of a tool-using conversation: sends the whole [input] so far, with [tools], and
+     * returns what the model said and did. The caller appends the returned items and any tool
+     * results to [input] for the next step.
+     */
+    suspend fun turn(instructions: String, input: JSONArray, tools: JSONArray, onDelta: (String) -> Unit = {}): ResponseTurn {
+        val token = accessToken()
+        val model = chooseModel(token, refresh = false)
+        return client.streamTurn(token, model, input, instructions, tools, onDelta)
+    }
+
     /** The saved model if the plan still offers it, else the plan's first listed model. */
     private suspend fun chooseModel(token: String, refresh: Boolean): String {
         val creds = withContext(Dispatchers.IO) { store.load() }
