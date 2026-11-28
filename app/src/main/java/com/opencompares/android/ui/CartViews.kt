@@ -39,11 +39,13 @@ import com.opencompares.android.shopping.SiteCart
 /**
  * Asks which sites' carts the app may fill, and whether to empty them first. Every site with
  * items starts ticked; the shopper sees exactly what goes where, and that nothing is ordered.
- * Emptying starts off, since it also takes out what the shopper put in the carts themselves.
+ * Emptying starts as the shopper last chose it ([emptyFirstAtStart]); it also takes out what
+ * they put in the carts themselves, so the dialog says so.
  */
 @Composable
 fun CartConfirmDialog(
     result: BasketResult,
+    emptyFirstAtStart: Boolean,
     siteName: (String) -> String,
     cartCount: (String) -> Int?,
     onConfirm: (siteKeys: List<String>, emptyFirst: Boolean) -> Unit,
@@ -51,7 +53,7 @@ fun CartConfirmDialog(
 ) {
     val sites = result.sites.filter { it.found.isNotEmpty() }
     val chosen = remember { mutableStateListOf<String>().apply { addAll(sites.map { it.providerKey }) } }
-    var emptyFirst by remember { mutableStateOf(false) }
+    var emptyFirst by remember { mutableStateOf(emptyFirstAtStart) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Check real totals") },

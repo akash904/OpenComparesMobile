@@ -91,6 +91,8 @@ fun ShoppingChat(
     autoMode: Boolean,
     autoEmptyFirst: Boolean,
     onAutoMode: (on: Boolean, emptyFirst: Boolean) -> Unit,
+    /** Whether the fill dialog starts with "Empty these carts first" ticked. */
+    fillEmptyFirst: Boolean,
     modifier: Modifier = Modifier,
     /** Shown under the greeting: the shopper's sites and delivery location. */
     sitesCard: @Composable () -> Unit = {}
@@ -110,6 +112,7 @@ fun ShoppingChat(
     confirming?.let { result ->
         CartConfirmDialog(
             result = result,
+            emptyFirstAtStart = fillEmptyFirst,
             siteName = siteName,
             cartCount = cartCount,
             onConfirm = { keys, emptyFirst ->

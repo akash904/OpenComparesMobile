@@ -49,7 +49,9 @@ data class AppSettings(
     /** Each changed shopping list goes straight on to filled carts and real totals. */
     val autoMode: Boolean = false,
     /** In auto mode, empty each cart before filling it. */
-    val autoEmptyFirst: Boolean = false
+    val autoEmptyFirst: Boolean = false,
+    /** The last choice in Check real totals: empty the carts before filling them. */
+    val fillEmptyFirst: Boolean = false
 ) {
     companion object {
         val DEFAULT_SELECTED = setOf("blinkit", "zepto", "instamart")
@@ -82,6 +84,7 @@ class SettingsRepository(context: Context) {
         val SKIPPED_LOCATION = stringSetPreferencesKey("skippedLocation")
         val AUTO_MODE = booleanPreferencesKey("autoMode")
         val AUTO_EMPTY_FIRST = booleanPreferencesKey("autoEmptyFirst")
+        val FILL_EMPTY_FIRST = booleanPreferencesKey("fillEmptyFirst")
     }
 
     val settings: Flow<AppSettings> = dataStore.data
@@ -97,7 +100,8 @@ class SettingsRepository(context: Context) {
                 skippedLogin = prefs[Keys.SKIPPED_LOGIN] ?: emptySet(),
                 skippedLocation = prefs[Keys.SKIPPED_LOCATION] ?: emptySet(),
                 autoMode = prefs[Keys.AUTO_MODE] ?: false,
-                autoEmptyFirst = prefs[Keys.AUTO_EMPTY_FIRST] ?: false
+                autoEmptyFirst = prefs[Keys.AUTO_EMPTY_FIRST] ?: false,
+                fillEmptyFirst = prefs[Keys.FILL_EMPTY_FIRST] ?: false
             )
         }
 
@@ -113,6 +117,7 @@ class SettingsRepository(context: Context) {
             prefs[Keys.SKIPPED_LOCATION] = settings.skippedLocation
             prefs[Keys.AUTO_MODE] = settings.autoMode
             prefs[Keys.AUTO_EMPTY_FIRST] = settings.autoEmptyFirst
+            prefs[Keys.FILL_EMPTY_FIRST] = settings.fillEmptyFirst
         }
     }
 }

@@ -330,6 +330,9 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
     val autoMode: Boolean get() = settings?.autoMode ?: false
     val autoEmptyFirst: Boolean get() = settings?.autoEmptyFirst ?: false
 
+    /** Whether Check real totals starts with "Empty these carts first" ticked: the last choice. */
+    val fillEmptyFirst: Boolean get() = settings?.fillEmptyFirst ?: false
+
     fun setAutoMode(on: Boolean, emptyFirst: Boolean) {
         val current = settings ?: return
         saveSettings(current.copy(autoMode = on, autoEmptyFirst = emptyFirst))
@@ -352,6 +355,7 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
 
     /** Puts each confirmed site's items in its cart and reads the real bills, emptying the carts first if asked. */
     fun fillCarts(store: PaneWebViewStore, result: BasketResult, siteKeys: List<String>, emptyFirst: Boolean) {
+        settings?.takeIf { it.fillEmptyFirst != emptyFirst }?.let { saveSettings(it.copy(fillEmptyFirst = emptyFirst)) }
         fullScreenPane = null
         shopping.fillCarts(paneDriver(store), result, siteKeys, emptyFirst)
     }

@@ -429,6 +429,7 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                     autoMode = viewModel.autoMode,
                     autoEmptyFirst = viewModel.autoEmptyFirst,
                     onAutoMode = viewModel::setAutoMode,
+                    fillEmptyFirst = viewModel.fillEmptyFirst,
                     modifier = Modifier.fillMaxSize(),
                     sitesCard = sitesCard
                 )
