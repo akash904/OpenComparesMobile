@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -554,7 +555,17 @@ private fun WorkRow(work: ShoppingWork, onStop: () -> Unit, compact: Boolean = f
         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
         Spacer(Modifier.width(10.dp))
         Text(text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-        onWatch?.let { TextButton(onClick = it) { Text("Watch") } }
+        onWatch?.let {
+            Button(
+                onClick = it,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier.height(32.dp)
+            ) {
+                Icon(Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Watch", style = MaterialTheme.typography.labelLarge)
+            }
+        }
         if (work is ShoppingWork.Searching || work == ShoppingWork.Matching || work is ShoppingWork.Carting) {
             TextButton(onClick = onStop) { Text("Stop") }
         }

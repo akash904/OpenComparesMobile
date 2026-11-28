@@ -57,12 +57,15 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
@@ -73,6 +76,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
@@ -96,7 +100,10 @@ import com.opencompares.android.chatgpt.AccountState
 import com.opencompares.android.chatgpt.ChatGptViewModel
 import com.opencompares.android.data.AppSettings
 import com.opencompares.android.shopping.ShoppingWork
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Search once, see every selected marketplace side by side. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -508,7 +515,8 @@ private const val WATCH_STRIP_SHARE = 0.56f
 /**
  * Every site in one row the shopper scrolls sideways, each pane shaped like the phone's own
  * screen, so a site looks as it would on the phone, only smaller. Panes stay composed, so
- * their pages keep loading while scrolled out of view.
+ * their pages keep loading while scrolled out of view. When it opens, the row slides part
+ * way to the next site and back, to show that it scrolls.
  */
 @Composable
 private fun WatchStrip(viewModel: CompareViewModel, store: PaneWebViewStore) {
@@ -517,8 +525,23 @@ private fun WatchStrip(viewModel: CompareViewModel, store: PaneWebViewStore) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // The page area gets the phone's shape; the slim header sits on top of it.
         val paneWidth = ((maxHeight - 8.dp - SLIM_HEADER) * phoneShape).coerceAtMost(maxWidth - 24.dp)
+        val scroll = rememberScrollState()
+        val peek = with(LocalDensity.current) { (paneWidth * PEEK_SHARE).roundToPx() }
+        LaunchedEffect(Unit) {
+            // maxValue is Int.MAX_VALUE until the row is measured, and 0 when every site fits.
+            val room = withTimeoutOrNull(3_000) {
+                snapshotFlow { scroll.maxValue }.first { it != Int.MAX_VALUE }
+            } ?: return@LaunchedEffect
+            if (room == 0) return@LaunchedEffect
+            delay(600)
+            // The shopper may already be swiping; a swipe also cancels the slide.
+            if (scroll.isScrollInProgress || scroll.value != 0) return@LaunchedEffect
+            scroll.animateScrollTo(minOf(peek, room), tween(700, easing = FastOutSlowInEasing))
+            delay(400)
+            scroll.animateScrollTo(0, tween(600, easing = FastOutSlowInEasing))
+        }
         Row(
-            Modifier.fillMaxSize().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp),
+            Modifier.fillMaxSize().horizontalScroll(scroll).padding(horizontal = 8.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             viewModel.visibleProviders.forEach { provider ->
@@ -546,6 +569,9 @@ private fun WatchStrip(viewModel: CompareViewModel, store: PaneWebViewStore) {
         }
     }
 }
+
+/** How far, in panes, the row slides when it opens to show that it scrolls. */
+private const val PEEK_SHARE = 0.6f
 
 /** About the height of a pane's slim header line. */
 private val SLIM_HEADER = 24.dp
