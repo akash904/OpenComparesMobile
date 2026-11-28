@@ -90,6 +90,12 @@ sealed interface ChatEntry {
 
     /** Carts the app filled, with each site's real bill. */
     data class CartCard(override val id: Long, val comparison: CartComparison) : ChatEntry
+
+    /** The shopper changed a site's cart on the site itself while away from the chat: [before] and [now] are its badge counts. */
+    data class CartChanged(override val id: Long, val providerKey: String, val before: Int, val now: Int) : ChatEntry
+
+    /** What a site's cart holds, line by line, as its cart page showed it. */
+    data class CartContentsCard(override val id: Long, val contents: CartContents) : ChatEntry
 }
 
 /**
@@ -316,6 +322,15 @@ class ShoppingSession(
     /** What the app itself has put in site carts during this chat, so auto mode can undo it. */
     private var owned = listOf<OwnedUnits>()
 
+    /**
+     * What each site's cart held when the app last read its cart page, by site key: the carts as
+     * they really are, whoever filled them, which the agent sees with each message.
+     */
+    val cartContents = mutableStateMapOf<String, CartContents>()
+
+    /** Each site's cart badge when the shopper left the chat, to tell on return whether they changed a cart. */
+    private val badgesWhenAway = HashMap<String, Int>()
+
     /** Forget a site's saved results, e.g. after its login or address changed. */
     fun forgetSite(key: String) {
         pageCache.keys.removeAll { it.startsWith("$key|") }
@@ -351,6 +366,23 @@ class ShoppingSession(
                     val report = AgentEval.runAll(chatGpt)
                     if (debugLog) Log.d(TAG, report)
                     add { ChatEntry.FromAssistant(it, report) }
+                    return@launch
+                }
+                if (debugLog && text == READ_CARTS_TEST) {
+                    // Reads every site's cart, changing nothing, to check the line reading by hand.
+                    driver.showAllPanes()
+                    coroutineScope {
+                        driver.siteKeys.filter { driver.cartUrl(it) != null }.map { site ->
+                            async {
+                                work = ShoppingWork.Acting("Reading the carts…")
+                                val read = lockOf(site).withLock { readContents(driver, site) }
+                                add { e ->
+                                    read?.let { ChatEntry.CartContentsCard(e, it) }
+                                        ?: ChatEntry.FromAssistant(e, "Couldn't read ${driver.siteName(site)}'s cart.", isError = true)
+                                }
+                            }
+                        }.awaitAll()
+                    }
                     return@launch
                 }
                 if (agentMode) {
@@ -496,8 +528,8 @@ class ShoppingSession(
         val on = driver.siteKeys
         val sites = AssistantPrompts.sites(on.map(driver::siteName), (driver.allSites - on.toSet()).map(driver::siteName))
         compactAgentInput()
-        val events = appEvents()
-        val state = AgentState.snapshot(list, lastResult, lastComparison, takenOut, driver::siteName)
+        val events = appEvents(driver::siteName)
+        val state = AgentState.snapshot(list, lastResult, lastComparison, takenOut, driver::siteName, cartContents.values.toList())
         // The app's state goes with every message, so the agent answers from what the shopper
         // sees now (bills included), not from what it remembers of earlier tool results.
         val content = sites + "\n\n" +
@@ -552,7 +584,9 @@ class ShoppingSession(
             ) { args -> agentFillCarts(driver, auto, stringsOf(args.optJSONArray("sites"))) { run.filled = true } },
             AgentTool(
                 "read_cart",
-                "Reads a site's cart as it is now: how many items and its bill with all charges. Adds nothing.",
+                "Reads a site's cart as it is now, whoever filled it: every line (product, count, price, pack size, " +
+                    "how many the app added in this chat and how many the shopper did) and its bill with all charges. " +
+                    "Shows the cart to the shopper too. Adds and removes nothing.",
                 ShoppingAgent.siteParams
             ) { args -> agentReadCart(driver, args) },
             AgentTool(
@@ -741,34 +775,83 @@ class ShoppingSession(
         driver.showAllPanes()
         val read = lockOf(key).withLock {
             siteActivity[key] = SiteActivity("Reading the cart", SiteActivity.State.Working)
-            readBill(driver, key, lastAdded(key)).also { siteActivity[key] = SiteActivity("Read the cart", SiteActivity.State.Done) }
+            readContents(driver, key).also { siteActivity[key] = SiteActivity("Read the cart", SiteActivity.State.Done) }
         }
         val out = JSONObject().put("site", driver.siteName(key))
-        val bill = read?.bill
-        when {
-            read == null -> out.put("error", "The cart page didn't load or its bill couldn't be read.")
-            read.empty -> out.put("empty", true)
-            bill != null -> out.put("empty", false)
-                .put("items_in_cart", runCatching { driver.cartCount(key) }.getOrNull() ?: JSONObject.NULL)
-                .put("to_pay", bill.toPay)
-                .put("items_total", bill.itemTotal ?: JSONObject.NULL)
-                .put("charges", JSONArray().apply { bill.charges.forEach { put(JSONObject().put("label", it.label).put("amount", it.amount)) } })
-                .put("free_delivery_above", bill.freeDeliveryAbove ?: JSONObject.NULL)
+        if (read == null) return out.put("error", "The cart page didn't load or its lines couldn't be read.").toString()
+        add { ChatEntry.CartContentsCard(it, read) }
+        return out.put("cart", AgentState.contents(read)).put("note", "The shopper sees this cart in the chat now.").toString()
+    }
+
+    /** Reads a site's cart for the chat, line by line, and shows it there. Adds and removes nothing. */
+    fun showCart(driver: PaneDriver, site: String) {
+        if (work != ShoppingWork.Idle) return
+        val name = driver.siteName(site)
+        job = scope.launch {
+            try {
+                work = ShoppingWork.Carting(name, "reading the cart", 0, 0)
+                driver.showAllPanes()
+                val read = lockOf(site).withLock { readContents(driver, site) }
+                add {
+                    read?.let { c -> ChatEntry.CartContentsCard(it, c) }
+                        ?: ChatEntry.FromAssistant(it, "Couldn't read $name's cart. Open its cart to see it.", isError = true)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                fail(e)
+            } finally {
+                work = ShoppingWork.Idle
+            }
         }
-        return out.toString()
+    }
+
+    /**
+     * The shopper is leaving the chat, perhaps to shop on a site's page themselves: notes each
+     * site's cart badge as its pane last showed it ([known], by site key), so [cartsBack] can
+     * tell whether a cart changed meanwhile.
+     */
+    fun cartsAway(known: Map<String, Int>) {
+        badgesWhenAway.clear()
+        if (work == ShoppingWork.Idle) badgesWhenAway.putAll(known)
+    }
+
+    /**
+     * The shopper is back in the chat: a site whose cart badge changed since [cartsAway] gets a
+     * note in the chat offering to read that cart. Reads only the badge on the page each pane
+     * shows ([known] when it can't be read now); nothing is opened.
+     */
+    fun cartsBack(driver: PaneDriver, known: () -> Map<String, Int>) {
+        if (work != ShoppingWork.Idle || badgesWhenAway.isEmpty()) return
+        val before = HashMap(badgesWhenAway)
+        badgesWhenAway.clear()
+        scope.launch {
+            for ((site, was) in before) {
+                if (site !in driver.siteKeys) continue
+                val now = runCatching { driver.cartCount(site) }.getOrNull() ?: known()[site] ?: continue
+                if (now == was) continue
+                if (debugLog) Log.d(TAG, "$site cart badge went from $was to $now while the shopper was away")
+                // One note per site: a newer change replaces the older, unanswered one.
+                entries.removeAll { it is ChatEntry.CartChanged && it.providerKey == site && it.id > agentSeen }
+                add { ChatEntry.CartChanged(it, site, was, now) }
+            }
+        }
     }
 
     /**
      * What the app added to the chat since the agent's last reply, other than the message just
      * sent: bills from a button, emptied carts, a prices card from Find prices. One line each.
      */
-    private fun appEvents(): String = entries.dropLast(1).filter { it.id > agentSeen }.mapNotNull { entry ->
+    private fun appEvents(siteName: (String) -> String): String = entries.dropLast(1).filter { it.id > agentSeen }.mapNotNull { entry ->
         when (entry) {
             is ChatEntry.FromAssistant -> if (entry.usageLimit) null else "App: " + entry.text.take(EVENT_CHARS)
             is ChatEntry.ResultCard -> "App: showed a new prices card (it is the prices in the state)."
             is ChatEntry.CartCard -> "App: filled carts and read their bills (they are the carts in the state)."
             is ChatEntry.FromUser -> "Shopper: " + entry.text.take(EVENT_CHARS)
             is ChatEntry.ListCard -> null
+            is ChatEntry.CartChanged -> "App: while away from the chat, the shopper changed ${siteName(entry.providerKey)}'s cart on the " +
+                "site itself: its cart icon went from ${entry.before} to ${entry.now}. Read it with read_cart before planning around it."
+            is ChatEntry.CartContentsCard -> "App: read ${siteName(entry.contents.providerKey)}'s cart and showed it (it is in cart_contents in the state)."
         }
     }.joinToString("\n")
 
@@ -1287,6 +1370,8 @@ class ShoppingSession(
         hasResults = false
         lastResult = null
         lastComparison = null
+        cartContents.clear()
+        badgesWhenAway.clear()
         fillRequest = null
         openCartRequest = null
         setupRequest = null
@@ -2034,6 +2119,8 @@ class ShoppingSession(
     /** Opens the site's cart page, the tab that holds [products] (see [cartTab]), and waits for it to load. */
     private suspend fun openCart(driver: PaneDriver, site: String, products: List<Offer>): Boolean {
         val url = driver.cartUrl(site)?.let { cartTab(it, products.map { p -> p.link }) } ?: return false
+        // Whatever comes next may change the cart: what was read of it no longer holds.
+        cartContents.remove(site)
         val loadsBefore = driver.loads(site)
         driver.navigate(site, url)
         withTimeoutOrNull(PAGE_LOAD_TIMEOUT_MS) { snapshotFlow { driver.loads(site) }.first { it > loadsBefore } }
@@ -2057,6 +2144,52 @@ class ShoppingSession(
     /** Opens the cart and reads its bill, giving the page a few seconds to fill it in. */
     private suspend fun readBill(driver: PaneDriver, site: String, products: List<Offer>): BillRead? {
         if (!openCart(driver, site, products)) return null
+        return billOnPage(driver, site)
+    }
+
+    /**
+     * Opens [site]'s cart and reads every line on it, whoever put it there, and its bill, once
+     * the lines stop changing. Adds and removes nothing. Keeps what it read in [cartContents].
+     * Null if the page didn't load or showed neither lines nor that the cart is empty.
+     */
+    private suspend fun readContents(driver: PaneDriver, site: String): CartContents? {
+        if (!openCart(driver, site, lastAdded(site))) return null
+        var last: List<CartLine>? = null
+        var settled: List<CartLine>? = null
+        var emptyReads = 0
+        for (attempt in 0 until CONTENT_READS) {
+            delay(READ_INTERVAL_MS)
+            val now = cartItems(driver, site)
+            if (debugLog) Log.d(TAG, "$site cart lines: ${now?.joinToString { "${it.count}× ${it.name} @${it.shownPrice}" }}")
+            // Lines can draw one by one: wait until two reads in a row agree.
+            if (!now.isNullOrEmpty() && now == last) {
+                settled = now
+                break
+            }
+            if (now.isNullOrEmpty() && pageSaysEmpty(driver, site) && ++emptyReads >= 2) {
+                settled = emptyList()
+                break
+            }
+            last = now
+        }
+        val lines = settled ?: last?.takeIf { it.isNotEmpty() } ?: return null
+        val bill = if (lines.isEmpty()) null else billOnPage(driver, site)?.bill
+        val contents = CartContents(site, CartContents.withOwners(lines, owned, site), bill, System.currentTimeMillis())
+        cartContents[site] = contents
+        return contents
+    }
+
+    /** The open cart page's lines, as the cart script reads them; null if it couldn't run. */
+    private suspend fun cartItems(driver: PaneDriver, site: String): List<CartLine>? {
+        val view = driver.view(site) ?: return null
+        val args = JSONObject().put("mode", "items").put("name", "").put("price", "")
+        val raw = runPageScript(view, scripts.load(CART_SCRIPT).replace("__OC_ARGS__", args.toString())) ?: return null
+        if (debugLog) Log.d(TAG, "$site cart items: $raw")
+        return runCatching { CartContents.parse(site, JSONObject(raw), null, 0L)?.lines }.getOrNull()
+    }
+
+    /** The bill on the open cart page, giving the page a few seconds to fill it in. */
+    private suspend fun billOnPage(driver: PaneDriver, site: String): BillRead? {
         var emptyReads = 0
         repeat(MAX_READS) {
             delay(READ_INTERVAL_MS)
@@ -2286,6 +2419,9 @@ class ShoppingSession(
         private const val TOOL_TEST = "/tooltest"
         private const val IMAGE_TEST = "/imagetest"
         private const val EVAL_TEST = "/evaltest"
+        private const val READ_CARTS_TEST = "/readcarts"
+        /** Reads of a cart page's lines, looking for two that agree. */
+        private const val CONTENT_READS = 8
         const val NOW_ONLY_PROBLEM = "Only Amazon Now delivers it here, into its own cart, so it wasn't added. Turn on the Amazon Now site to compare it there."
         /** Reads of a cart page's units after its bill, looking for two that agree. */
         private const val UNIT_READS = 4

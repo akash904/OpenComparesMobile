@@ -39,10 +39,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.opencompares.android.prices.formatRupees
 import com.opencompares.android.shopping.BasketResult
 import com.opencompares.android.shopping.CartComparison
+import com.opencompares.android.shopping.CartContents
 import com.opencompares.android.shopping.ChargeKind
 import com.opencompares.android.shopping.SiteCart
 
@@ -426,6 +428,89 @@ private fun SiteBill(
         }
     }
 }
+
+/**
+ * The shopper changed a site's cart on the site while away from the chat: says so, and offers
+ * to read that cart line by line.
+ */
+@Composable
+fun CartChangedCard(siteName: String, before: Int, now: Int, busy: Boolean, onShowCart: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+            .padding(12.dp)
+    ) {
+        Text(
+            "Your $siteName cart changed: $before → $now",
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+        )
+        Hint("You changed it on $siteName. The app can read what's in it now; nothing is added or removed.")
+        Spacer(Modifier.height(6.dp))
+        OutlinedButton(onClick = onShowCart, enabled = !busy) { Text("See what's in it") }
+    }
+}
+
+/** What a site's cart holds, line by line, with who put each line in and its bill. */
+@Composable
+fun CartContentsView(contents: CartContents, siteName: String, onOpenCart: (String) -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+            .padding(12.dp)
+    ) {
+        Text("Your $siteName cart", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.height(4.dp))
+        if (contents.lines.isEmpty()) {
+            Text("It's empty.", style = MaterialTheme.typography.bodyMedium)
+            return@Column
+        }
+        val bill = contents.bill
+        Text(
+            "${contents.units} item${if (contents.units == 1) "" else "s"}" + (bill?.let { " · ${formatRupees(it.toPay)} to pay" } ?: ""),
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+        )
+        bill?.freeDeliveryGap?.let { gap ->
+            Hint("${formatRupees(gap)} more for free delivery (above ${formatRupees(bill.freeDeliveryAbove!!)}); delivery is ${formatRupees(bill.deliveryFee)} now.")
+        }
+        bill?.extra?.takeIf { it > 0.5 }?.let { Hint("Charges add ${formatRupees(it)} on top of the items.") }
+        if (bill == null) Hint("Its bill couldn't be read; open the cart to see it.")
+        contents.lines.forEach { line ->
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        (if (line.count > 1) "${line.count} × " else "") + line.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val who = when {
+                        line.appUnits == 0 -> "you added"
+                        line.shopperUnits == 0 -> "the app added"
+                        else -> "the app added ${line.appUnits}, you ${line.shopperUnits}"
+                    }
+                    Hint(listOfNotNull(line.size, who).joinToString(" · "))
+                }
+                contents.lineTotal(line)?.takeIf { contents.pricesAreLineTotals != null || line.count == 1 }?.let {
+                    Text(formatRupees(it), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = 8.dp))
+                }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Hint("Read at ${timeOfDay(contents.readAtMillis)}")
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { onOpenCart(contents.providerKey) }) { Text("Open cart") }
+        }
+    }
+}
+
+private fun timeOfDay(millis: Long): String =
+    java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(millis))
 
 /** A free-delivery top-up this small or less is worth pointing out on the card itself. */
 private const val TOP_UP_SHOWN = 150.0

@@ -2,6 +2,7 @@ package com.opencompares.android.agent
 
 import com.opencompares.android.shopping.BasketResult
 import com.opencompares.android.shopping.CartComparison
+import com.opencompares.android.shopping.CartContents
 import com.opencompares.android.shopping.SiteCart
 import com.opencompares.android.shopping.WantedItem
 import org.json.JSONArray
@@ -25,11 +26,51 @@ object AgentState {
         carts: CartComparison?,
         /** Carts the app has since taken its own items back out of. */
         takenOut: List<SiteCart>,
-        siteName: (String) -> String
+        siteName: (String) -> String,
+        /** What each site's cart held when the app last read its cart page, whoever filled it. */
+        contents: List<CartContents> = emptyList(),
+        nowMillis: Long = System.currentTimeMillis()
     ): JSONObject = JSONObject()
         .put("list", JSONArray().apply { list.forEach { put(item(it)) } })
         .put("prices", prices?.let { prices(it, list, siteName) } ?: JSONObject.NULL)
         .put("carts", carts?.let { carts(it, list, takenOut, siteName) } ?: JSONObject.NULL)
+        .put("cart_contents", JSONArray().apply {
+            contents.forEach { c ->
+                put(contents(c).put("site", siteName(c.providerKey)).put("read_minutes_ago", (nowMillis - c.readAtMillis) / 60_000))
+            }
+        })
+
+    /**
+     * Everything one site's cart held when read, line by line, with who put each unit in. A
+     * unit price is null when the page's prices can't be told apart from line totals.
+     */
+    fun contents(c: CartContents): JSONObject {
+        val known = c.pricesAreLineTotals != null || c.lines.all { it.count == 1 }
+        return JSONObject()
+            .put("empty", c.lines.isEmpty())
+            .put("units", c.units)
+            .put("lines", JSONArray().apply {
+                c.lines.forEach { line ->
+                    put(
+                        JSONObject()
+                            .put("product", line.name)
+                            .put("pack", line.size ?: JSONObject.NULL)
+                            .put("count", line.count)
+                            .put("unit_price", (if (known) c.unitPrice(line) else null)?.let { rupees(it) } ?: JSONObject.NULL)
+                            .put("price_shown", line.shownPrice?.let { rupees(it) } ?: JSONObject.NULL)
+                            .put("added_by_app", line.appUnits)
+                            .put("added_by_shopper", line.shopperUnits)
+                    )
+                }
+            })
+            .put("to_pay", c.bill?.let { rupees(it.toPay) } ?: JSONObject.NULL)
+            .put("items_total", c.bill?.itemTotal?.let { rupees(it) } ?: JSONObject.NULL)
+            .put("charges", JSONArray().apply {
+                c.bill?.charges?.forEach { put(JSONObject().put("label", it.label).put("amount", rupees(it.amount))) }
+            })
+            .put("free_delivery_above", c.bill?.freeDeliveryAbove?.let { rupees(it) } ?: JSONObject.NULL)
+            .put("short_of_free_delivery", c.bill?.freeDeliveryGap?.let { rupees(it) } ?: JSONObject.NULL)
+    }
 
     private fun item(item: WantedItem): JSONObject = JSONObject()
         .put("item", item.name)

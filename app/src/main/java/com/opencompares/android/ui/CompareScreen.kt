@@ -277,6 +277,18 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
             }
         }
     }
+    // Leaving the chat for the sites, the shopper may fill a cart there themselves: the chat
+    // notes each cart's badge, and on return says which carts changed.
+    var chatWasHidden by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(showChat) {
+        if (!showChat) {
+            viewModel.chatHidden()
+            chatWasHidden = true
+        } else if (chatWasHidden) {
+            chatWasHidden = false
+            viewModel.chatShown(store)
+        }
+    }
     // Back goes to the previous screen: the chat is home, the sites grid and a site full screen
     // are on top of it. Dialogs and sheets close themselves first.
     val screen = when {
@@ -565,6 +577,7 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                     onEmptyAdded = { cart -> viewModel.emptyAdded(store, cart) },
                     onKeepPlan = { comparison -> viewModel.keepPlan(store, comparison) },
                     onCheckCartAgain = { cardId, cart -> viewModel.checkCartAgain(store, cardId, cart) },
+                    onShowCart = { key -> viewModel.showCart(store, key) },
                     siteKeys = viewModel.visibleProviders.map { it.key },
                     onEmptyCarts = { keys -> emptyChoice = keys },
                     cartCount = { key -> viewModel.siteStatus[key]?.cartCount },

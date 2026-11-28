@@ -379,6 +379,25 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
         shopping.checkCartAgain(paneDriver(store), cardId, cart)
     }
 
+    /** Reads a site's cart line by line for the chat, without changing it. */
+    fun showCart(store: PaneWebViewStore, key: String) {
+        shopping.showCart(paneDriver(store), key)
+    }
+
+    /** The chat is going out of sight, to the sites: note the carts' badges. */
+    fun chatHidden() {
+        shopping.cartsAway(knownBadges())
+    }
+
+    /** The chat is back: say in it which carts the shopper changed on the sites meanwhile. */
+    fun chatShown(store: PaneWebViewStore) {
+        shopping.cartsBack(paneDriver(store), ::knownBadges)
+    }
+
+    /** Each site's cart badge as its pane's last page load showed it. */
+    private fun knownBadges(): Map<String, Int> =
+        siteStatus.mapNotNull { (key, status) -> status.cartCount?.let { key to it } }.toMap()
+
     fun keepPlan(store: PaneWebViewStore, comparison: CartComparison) {
         fullScreenPane = null
         shopping.keepPlan(paneDriver(store), comparison)

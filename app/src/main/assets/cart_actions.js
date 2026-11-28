@@ -5,8 +5,9 @@
  * price, and reads or presses its ADD button or quantity stepper. One action per run: the app
  * waits between runs so the site can update. It never goes near checkout or payment.
  *
- * Called with {mode: "find" | "add" | "plus" | "minus" | "variant" | "confirm" | "lines" | "removeOne" | "page" |
- * "pageAdd", name, price, force}.
+ * Called with {mode: "find" | "add" | "plus" | "minus" | "variant" | "confirm" | "lines" | "items" | "removeOne" |
+ * "page" | "pageAdd", name, price, force}.
+ * "items" reads each cart line's name, count, price, pack size and link: {lines: [...], units}.
  * force presses even when the card doesn't look live yet, after the app has waited long enough.
  * "lines" and "removeOne" work on a cart page without a name: they count every line's items,
  * or take one item out of the first line, returning {lines, units, pressed}.
@@ -556,6 +557,104 @@
       }
     }
     return false;
+  }
+
+  // "items" reads what each cart line is: name, count, the price it shows, its pack size and
+  // its product link, so a cart the shopper filled by hand can be compared. Reads only.
+  if (args.mode === "items") {
+    var all = cartSteppers();
+    // Text that belongs to the whole cart or a shipment, never to one line: the box stops below it.
+    var BILL_RE = /\b(bill (details|summary)|price details|order summary|to pay|grand total|total amount|proceed to|place order|checkout|add more items|forgot something|delivering in|delivery in \d|shipment of|\d+ items? in cart)\b/i;
+    var NOISE_RE = /^(remove|delete|save for later|move to wishlist|share|see more like this|add|add more items|forgot something\??|schedule|\d+ items?|edit|change|free|in stock|out of stock|only \d+ left.*|qty:?.*|eligible for .*|deliver.*|delivery.*|gift.*|\d+% off.*|you sav.*|saved?\b.*|mrp\b.*|inclusive of.*|sold by.*|seller:.*|size:.*|colou?r:.*|\d+ (mins?|minutes|hrs?|hours).*|sponsored|bestseller|offer.*|coupon.*|cashback.*)$/i;
+    // Links to search, the cart or the home page are buttons, not the product.
+    function productLink(a) {
+      var path = (a.pathname || "").replace(/\/+$/, "");
+      return path !== "" && !/^\/(search|s|cart|checkout|viewcart|gp\/cart.*)$/i.test(path) && !/[?&](q|query|k)=/.test(a.search || "");
+    }
+    var SIZE_RE = /^\(?\s*(\d+(\.\d+)?\s*(x|×)\s*)?\d+(\.\d+)?\s*(g|gm|gms|grams?|kg|ml|l|ltr|litres?|liters?|pcs?|pieces?|units?|pack|packs|n|dozen|sheets|rolls|tablets|capsules)\b.{0,30}$/i;
+    var AMOUNT_RE = /^(₹|rs\.?|inr)?\s*(\d[\d,]*(\.\d{1,2})?)$/i;
+    var UPSELL_RE = /^(swap\b.*|upgrade\b.*|frequently bought.*|you might also like.*|similar products?|customers also.*|try this.*)$/i;
+    var CHROME = "header, nav, footer, [role=dialog], [role=alertdialog], dialog";
+    function otherControl(box, s) {
+      return all.some(function (o) { return o !== s && ((o.minus && box.contains(o.minus)) || (o.plus && box.contains(o.plus))); });
+    }
+    // The biggest box around a line's stepper that holds no other line and no bill.
+    function lineBox(s) {
+      var box = s.minus || s.plus;
+      for (var up = 0; up < 14; up++) {
+        var p = box.parentElement;
+        if (!p || p === document.body || p.matches(CHROME) || otherControl(p, s)) break;
+        var text = p.innerText || "";
+        if (text.length > 900 || BILL_RE.test(text) || p.getBoundingClientRect().height > window.innerHeight * 0.7) break;
+        box = p;
+      }
+      return box;
+    }
+    // The stepper itself, whose count isn't a price.
+    function stepperBox(s) {
+      if (!s.minus || !s.plus) return s.minus || s.plus;
+      for (var b = s.minus.parentElement, up = 0; b && up < 5; b = b.parentElement, up++) if (b.contains(s.plus)) return b;
+      return s.minus;
+    }
+    function struck(el) {
+      for (var e = el, up = 0; e && up < 3; e = e.parentElement, up++) {
+        if (/^(DEL|S|STRIKE)$/.test(e.tagName) || /line-through/.test(getComputedStyle(e).textDecorationLine || "")) return true;
+      }
+      return false;
+    }
+    function firstLine(t) {
+      return t.split("\n").map(function (x) { return x.trim(); }).filter(function (x) { return x; })[0] || "";
+    }
+    var lines = all.map(function (s) {
+      var box = lineBox(s);
+      var skip = stepperBox(s);
+      var name = "", link = null, size = null, rupee = [], bare = [], mrp = null;
+      // A product link with words in it is the line's name on most sites.
+      var links = Array.prototype.filter.call(box.querySelectorAll("a[href]"), productLink);
+      for (var i = 0; i < links.length && !name; i++) {
+        var lt = firstLine(visibleText(links[i]));
+        if (lt.length >= 6 && !NOISE_RE.test(lt) && !AMOUNT_RE.test(lt)) { name = lt; link = links[i].href; }
+      }
+      if (!link && links.length) link = links[0].href;
+      var longest = "";
+      var tw = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+      while (tw.nextNode()) {
+        var el = tw.currentNode.parentElement;
+        var t = tw.currentNode.textContent.replace(/ /g, " ").trim();
+        if (!t || !el || el.getBoundingClientRect().width === 0 || (skip && skip.contains(el))) continue;
+        // A suggestion inside the line (Zepto's "Swap & go premium") is another product: stop.
+        if (UPSELL_RE.test(t)) break;
+        var m = AMOUNT_RE.exec(t);
+        if (m) {
+          var value = parseFloat(m[2].replace(/,/g, ""));
+          if (!(value > 0)) continue;
+          if (struck(el)) { if (mrp === null) mrp = value; }
+          else if (m[1]) rupee.push(value);
+          else bare.push(value);
+          continue;
+        }
+        if (SIZE_RE.test(t)) { if (!size) size = t; continue; }
+        if (t.length < 3 || NOISE_RE.test(t)) continue;
+        if (t.length > longest.length) longest = t;
+      }
+      // Instamart draws the rupee sign with CSS: bare numbers count only when no line says ₹.
+      var prices = rupee.length ? rupee : bare;
+      if (!name) {
+        var img = box.querySelector("img[alt]");
+        var alt = img ? (img.getAttribute("alt") || "").trim() : "";
+        name = longest.length >= 6 ? longest : alt;
+      }
+      return {
+        name: name.slice(0, 200),
+        count: s.count,
+        price: prices.length ? prices[0] : null,
+        mrp: mrp,
+        size: size,
+        link: link,
+        text: (box.innerText || "").replace(/\s+/g, " ").trim().slice(0, 300)
+      };
+    });
+    return JSON.stringify({ lines: lines, units: lines.reduce(function (n, l) { return n + l.count; }, 0) });
   }
 
   // "lines" reads a cart page's lines; "removeOne" takes one item out of the first line.

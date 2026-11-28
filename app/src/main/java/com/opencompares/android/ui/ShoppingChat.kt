@@ -107,6 +107,8 @@ fun ShoppingChat(
     onKeepPlan: (CartComparison) -> Unit,
     /** Looks at one site's cart on a bills card again, as it is now; adds nothing. */
     onCheckCartAgain: (cardId: Long, SiteCart) -> Unit,
+    /** Reads a site's cart line by line and shows it in the chat; adds nothing. */
+    onShowCart: (String) -> Unit,
     /** The sites that are on, for the examples offered before the first message. */
     siteKeys: List<String>,
     /** Asks to empty these sites' carts completely. */
@@ -306,6 +308,18 @@ fun ShoppingChat(
                             // Only the newest bills can be split; older carts may have changed since.
                             onKeepPlan = if (entry.id == lastCartId && work == ShoppingWork.Idle) onKeepPlan else null,
                             onCheckAgain = { cart -> onCheckCartAgain(entry.id, cart) }
+                        )
+                        is ChatEntry.CartChanged -> CartChangedCard(
+                            siteName = siteName(entry.providerKey),
+                            before = entry.before,
+                            now = entry.now,
+                            busy = work != ShoppingWork.Idle,
+                            onShowCart = { onShowCart(entry.providerKey) }
+                        )
+                        is ChatEntry.CartContentsCard -> CartContentsView(
+                            contents = entry.contents,
+                            siteName = siteName(entry.contents.providerKey),
+                            onOpenCart = onOpenCart
                         )
                     }
                 }

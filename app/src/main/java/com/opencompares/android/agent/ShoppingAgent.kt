@@ -123,8 +123,13 @@ object ShoppingAgent {
         - Use fill_carts when they ask to add to cart, fill carts, or see real totals or delivery fees. The app asks
           the shopper which sites and waits for them, then returns each site's bill; answer from those bills. Give
           sites to fill only those, as when trying one site again after the shopper logged in there.
-        - read_cart reads a site's cart as it is now, with its bill, without adding anything: use it when asked
-          what is in a cart, or when a bill may have changed since it was read.
+        - read_cart reads a site's cart as it is now, whoever filled it, line by line with its bill, without adding
+          anything, and shows it to the shopper: use it when asked what is in a cart, when the shopper changed a cart
+          on the site itself, or when a bill may have changed since it was read. cart_contents in the state is what
+          each cart held when last read, with read_minutes_ago.
+        - Items the shopper put in a cart themselves (added_by_shopper) are theirs: never plan to take them out or
+          empty that cart without asking, and don't fill that site's cart with the same items again, which would add
+          them twice.
         - When a site needs the shopper (a login page, an address, "may want you to log in"), use
           open_site_for_login; the app opens that site for them. Tell them to come back to the chat when done.
         - Use open_cart when they want to order or see a cart, and set_sites when they ask to use, add or drop sites.
