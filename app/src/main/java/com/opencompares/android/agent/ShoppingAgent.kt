@@ -135,7 +135,8 @@ object ShoppingAgent {
         - Items the shopper put in a cart themselves (added_by_shopper) are theirs: never take them out or empty that
           cart unless the shopper asked. apply_plan already keeps them and won't add the same item twice.
         - When a site needs the shopper (a login page, an address, "may want you to log in"), use
-          open_site_for_login; the app opens that site for them. Tell them to come back to the chat when done.
+          open_site_for_login once for it: the app puts a button in the chat for them to open that site when they
+          choose. Carry on with the other sites, and say in your reply that the button is there.
         - Use open_cart when they want to order or see a cart, and set_sites when they ask to use, add or drop sites.
         - For questions about products already shown (which is best, is it jug shaped), answer from what you read,
           opening product pages or photos if needed. Call show_results again only if the choice changes.

@@ -96,6 +96,9 @@ sealed interface ChatEntry {
 
     /** What a site's cart holds, line by line, as its cart page showed it. */
     data class CartContentsCard(override val id: Long, val contents: CartContents) : ChatEntry
+
+    /** A site wants the shopper to log in or set the address: a button to open it, for when they choose. */
+    data class SiteNeedsYou(override val id: Long, val providerKey: String) : ChatEntry
 }
 
 /**
@@ -592,14 +595,18 @@ class ShoppingSession(
             ) { args -> agentReadCart(driver, args) },
             AgentTool(
                 "open_site_for_login",
-                "Opens a site full screen for the shopper to log in or set the delivery address there.",
+                "Puts a button in the chat for the shopper to open a site full screen and log in or set the delivery address " +
+                    "there, when they want. Nothing opens by itself, so carry on with the other sites.",
                 ShoppingAgent.siteParams
             ) { args ->
                 val key = siteKey(driver, driver.siteKeys, args.optString("site"))
                     ?: return@AgentTool JSONObject().put("error", "No site that is on is called ${args.optString("site")}.").toString()
-                setupRequest = key
+                // A run never takes the screen away from the shopper: they open the site with the button.
+                entries.removeAll { it is ChatEntry.SiteNeedsYou && it.providerKey == key }
+                add { ChatEntry.SiteNeedsYou(it, key) }
                 forgetSite(key)
-                "Opened ${driver.siteName(key)} for the shopper. Its saved results are forgotten, so search it again after they come back."
+                "Put a \"Log in on ${driver.siteName(key)}\" button in the chat; the shopper may tap it later. Carry on without that " +
+                    "site for now. Its saved results are forgotten, so search it again after they say they logged in."
             },
             AgentTool("open_cart", "Opens a site's cart, where the shopper orders themselves.", ShoppingAgent.openCartParams) { args ->
                 openCart(driver, args.optString("site").ifEmpty { null })
@@ -853,6 +860,7 @@ class ShoppingSession(
             is ChatEntry.CartChanged -> "App: while away from the chat, the shopper changed ${siteName(entry.providerKey)}'s cart on the " +
                 "site itself: its cart icon went from ${entry.before} to ${entry.now}. Read it with read_cart before planning around it."
             is ChatEntry.CartContentsCard -> "App: read ${siteName(entry.contents.providerKey)}'s cart and showed it (it is in cart_contents in the state)."
+            is ChatEntry.SiteNeedsYou -> null
         }
     }.joinToString("\n")
 

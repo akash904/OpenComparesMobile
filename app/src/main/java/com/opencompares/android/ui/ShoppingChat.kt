@@ -325,6 +325,12 @@ fun ShoppingChat(
                             busy = work != ShoppingWork.Idle,
                             onShowCart = { onShowCart(entry.providerKey) }
                         )
+                        is ChatEntry.SiteNeedsYou -> Column {
+                            Hint("${siteName(entry.providerKey)} asked to log in, so its prices may be missing or not yours.")
+                            OutlinedButton(onClick = { onSetUpSite(entry.providerKey) }, enabled = work == ShoppingWork.Idle) {
+                                Text("Log in on ${siteName(entry.providerKey)}")
+                            }
+                        }
                         is ChatEntry.CartContentsCard -> CartContentsView(
                             contents = entry.contents,
                             siteName = siteName(entry.contents.providerKey),
