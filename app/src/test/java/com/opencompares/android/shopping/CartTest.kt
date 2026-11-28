@@ -267,6 +267,28 @@ class CartTest {
     }
 
     @Test
+    fun whatTheCartHeldBeforeIsNotCountedAsAdded() {
+        val cable = WantedItem("Cable", "cable", null, 2, id = 1)
+        val o = offer("Portronics cable", 202.0, "1 pc")
+        // Already there as many as wanted: nothing added, nothing for the app to take out later.
+        val there = AddedItem.alreadyThere(cable, o, wanted = 2, have = 2)
+        assertTrue(there.complete)
+        assertEquals(0, there.addedByApp)
+        // A product page counts from 0 and added one; the cart page had one before.
+        val fromPage = AddedItem(cable, o, 2, before = 0, inCart = 1, problem = null).withCartBefore(1)
+        assertEquals(1, fromPage.before)
+        assertEquals(2, fromPage.inCart)
+        assertEquals(1, fromPage.addedByApp)
+        assertTrue(fromPage.complete)
+        // A search card that showed the count already is left as it was.
+        val fromCard = AddedItem(cable, o, 2, before = 1, inCart = 2, problem = null)
+        assertEquals(fromCard, fromCard.withCartBefore(1))
+        // Owned units after the fill: only what the app put in.
+        val cart = SiteCart("amazon", listOf(there, fromPage), null, 3, null)
+        assertEquals(listOf(1), CartSync.afterFill(emptyList(), listOf(cart)).map { it.units })
+    }
+
+    @Test
     fun freeDeliveryGapIsWhatIsLeftToBuy() {
         val paying = Bill(listOf(BillLine("Item Total", 180.0), BillLine("Discount", -20.0), BillLine("Delivery Fee", 30.0)), 190.0, 199.0)
         // Items at 160 after the discount, so 39 more for free delivery.

@@ -718,6 +718,28 @@ class ShoppingSession(
         return EmptiedCart(site, removed = (start - left).coerceAtLeast(0), left = left)
     }
 
+    /**
+     * How many of each listing [site]'s cart holds now, read on its cart page (the tab these
+     * listings go to). Null when the app can't tell: no cart page, or no lines and no "empty".
+     */
+    private suspend fun inCartNow(driver: PaneDriver, site: String, offers: List<Offer>): Map<Offer, Int>? {
+        if (!openCart(driver, site, offers)) return null
+        var lines: CartLines? = null
+        var emptyReads = 0
+        for (attempt in 0 until MAX_READS) {
+            delay(READ_INTERVAL_MS)
+            val previous = lines
+            lines = cartLines(driver, site, "lines")
+            // Lines can draw one by one: wait until two reads in a row agree.
+            if ((lines?.lines ?: 0) > 0 && lines == previous) break
+            if ((lines?.lines ?: 0) == 0 && pageSaysEmpty(driver, site) && ++emptyReads >= 2) return offers.associateWith { 0 }
+        }
+        if ((lines?.lines ?: 0) == 0) return null
+        return offers.associateWith { offer ->
+            cardAction(driver, site, offer, "find", matchPrice = false)?.takeIf { it.found }?.count ?: 0
+        }
+    }
+
     /** Units on the open cart page, once two reads agree (lines can draw one by one); null if none show. */
     private suspend fun unitsOnPage(driver: PaneDriver, site: String): Int? {
         var last: Int? = null
@@ -754,11 +776,20 @@ class ShoppingSession(
         val name = driver.siteName(site)
         show("checking the cart")
         val itemsBefore = driver.cartCount(site)
+        // What the cart already holds: a product page or search card may not show it, and
+        // adding again would put in a second one (or, on Amazon, one in the Amazon Now cart).
+        val present = inCartNow(driver, site, options.map { it.second.offer })
+        if (debugLog) Log.d(TAG, "$site cart before the fill: ${present?.values}")
         val added = mutableListOf<AddedItem>()
         for ((i, pair) in options.withIndex()) {
             val (item, option) = pair
+            val have = present?.get(option.offer) ?: 0
+            if (have >= option.packs) {
+                added += AddedItem.alreadyThere(item, option.offer, option.packs, have)
+                continue
+            }
             show("adding ${item.name} (${i + 1} of ${options.size})")
-            val one = addToCart(driver, site, item, option)
+            val one = addToCart(driver, site, item, option).withCartBefore(have)
             added += one
             // A site that wants a login or an address won't take the rest either.
             if (one.problem == LOGIN_PROBLEM || one.problem == LOCATION_PROBLEM) {

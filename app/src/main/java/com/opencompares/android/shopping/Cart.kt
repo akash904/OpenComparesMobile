@@ -183,6 +183,20 @@ data class AddedItem(
 ) {
     val addedByApp: Int get() = (inCart - before).coerceAtLeast(0)
     val complete: Boolean get() = inCart >= wanted
+
+    /**
+     * This add, given that the cart page showed [have] units before the fill. A product page or
+     * a search card that doesn't show the cart can count from 0; what the app added goes on
+     * top of what was there.
+     */
+    fun withCartBefore(have: Int): AddedItem =
+        if (have <= before) this else copy(before = have, inCart = have + addedByApp)
+
+    companion object {
+        /** A listing already in the cart, as many as wanted or more: nothing to add. */
+        fun alreadyThere(item: WantedItem, offer: Offer, wanted: Int, have: Int) =
+            AddedItem(item, offer, wanted, before = have, inCart = have, problem = null)
+    }
 }
 
 /** One site's cart after the app filled it, with its real bill. */
