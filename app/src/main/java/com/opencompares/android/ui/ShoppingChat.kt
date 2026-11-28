@@ -69,6 +69,9 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.opencompares.android.prices.formatRupees
 import com.opencompares.android.shopping.BasketResult
+import com.opencompares.android.shopping.CartComparison
+import com.opencompares.android.shopping.QuickReplies
+import com.opencompares.android.shopping.QuickReply
 import com.opencompares.android.shopping.SiteCart
 import com.opencompares.android.shopping.ChatEntry
 import com.opencompares.android.shopping.ItemChange
@@ -96,6 +99,10 @@ fun ShoppingChat(
     onFillCarts: (BasketResult, List<String>, emptyFirst: Boolean) -> Unit,
     onOpenCart: (String) -> Unit,
     onEmptyAdded: (SiteCart) -> Unit,
+    /** Leaves each cart with only its part of a split order. */
+    onKeepPlan: (CartComparison) -> Unit,
+    /** The sites that are on, for the examples offered before the first message. */
+    siteKeys: List<String>,
     /** Asks to empty these sites' carts completely. */
     onEmptyCarts: (List<String>) -> Unit,
     cartCount: (String) -> Int?,
@@ -119,6 +126,11 @@ fun ShoppingChat(
     val listState = rememberLazyListState()
     val work = session.work
     val lastResultId = session.entries.lastOrNull { it is ChatEntry.ResultCard }?.id
+    val lastCartId = session.entries.lastOrNull { it is ChatEntry.CartCard }?.id
+    // The newest prices, if they are for the list as it is now and some site has items: only
+    // those can go in the carts.
+    val current = (session.entries.lastOrNull { it is ChatEntry.ResultCard } as? ChatEntry.ResultCard)?.result
+        ?.takeIf { r -> session.list.isNotEmpty() && r.items.map { it.item } == session.list && r.sites.any { it.found.isNotEmpty() } }
     // The result whose carts the shopper is about to fill, while the confirm dialog is open.
     var confirming by remember { mutableStateOf<BasketResult?>(null) }
     // The assistant was asked to open a cart: show it, as the cart card's button does.
@@ -241,7 +253,9 @@ fun ShoppingChat(
                             onOpenCart = onOpenCart,
                             onEmptyAdded = onEmptyAdded,
                             onEmptyCarts = onEmptyCarts,
-                            takenOut = { it in session.takenOut }
+                            takenOut = { it in session.takenOut },
+                            // Only the newest bills can be split; older carts may have changed since.
+                            onKeepPlan = if (entry.id == lastCartId && work == ShoppingWork.Idle) onKeepPlan else null
                         )
                     }
                 }
@@ -257,22 +271,26 @@ fun ShoppingChat(
                 if (work != ShoppingWork.Idle) {
                     item(key = "work") { WorkRow(work, onStop = session::stop, compact = compact, onWatch = onWatch) }
                 }
-                // Quick replies from the assistant's latest answer, until the shopper writes again.
-                val suggestions = session.entries
-                    .drop(session.entries.indexOfLast { it is ChatEntry.FromUser } + 1)
-                    .filterIsInstance<ChatEntry.FromAssistant>().lastOrNull()?.suggestions.orEmpty()
-                if (work == ShoppingWork.Idle && signedIn && suggestions.isNotEmpty()) {
-                    item(key = "suggestions") { QuickReplies(suggestions, onSend) }
+                // What to tap next, until the shopper writes again: examples, steps after prices or
+                // bills, or the assistant's own suggestions.
+                val replies = if (work == ShoppingWork.Idle && signedIn) QuickReplies.next(session.entries, siteKeys, current, siteName) else emptyList()
+                if (replies.isNotEmpty()) {
+                    item(key = "suggestions") {
+                        QuickReplyRow(replies) { reply ->
+                            when (reply) {
+                                is QuickReply.Say -> onSend(reply.label)
+                                QuickReply.CheckCharges -> current?.let { confirming = it }
+                                is QuickReply.OpenCart -> onOpenCart(reply.providerKey)
+                            }
+                        }
+                    }
                 }
             }
             // Watching: the panel is only the latest messages and progress.
             if (compact) return@Column
             HorizontalDivider()
             if (session.list.isNotEmpty()) {
-                // The newest prices, if they are for the list as it is now and some site has items:
-                // then the bar offers Check extra charges, so the button never scrolls out of reach.
-                val current = (session.entries.lastOrNull { it is ChatEntry.ResultCard } as? ChatEntry.ResultCard)?.result
-                    ?.takeIf { r -> r.items.map { it.item } == session.list && r.sites.any { it.found.isNotEmpty() } }
+                // With current prices the bar offers Check extra charges, so it never scrolls out of reach.
                 ListBar(
                     items = session.list,
                     isUpdate = session.hasResults,
@@ -540,12 +558,12 @@ private fun ListBar(
     }
 }
 
-/** The assistant's suggested next messages; a tap sends one. */
+/** Quick replies under the chat; a tap sends one, or takes the step it names. */
 @Composable
-private fun QuickReplies(suggestions: List<String>, onSend: (String) -> Unit) {
+private fun QuickReplyRow(replies: List<QuickReply>, onTap: (QuickReply) -> Unit) {
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-        suggestions.forEach { text ->
-            SuggestionChip(onClick = { onSend(text) }, label = { Text(text) })
+        replies.forEach { reply ->
+            SuggestionChip(onClick = { onTap(reply) }, label = { Text(reply.label) })
             Spacer(Modifier.width(8.dp))
         }
     }

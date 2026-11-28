@@ -165,8 +165,13 @@ object AssistantPrompts {
                 "not everything added".takeIf { !cart.complete },
                 "${cart.otherItems} other items in the cart".takeIf { cart.otherItems > 0 }
             )
-            "$name: $bill" + if (notes.isEmpty()) "" else " (${notes.joinToString()})"
-        } + (comparison.best?.let { "; cheapest complete cart: ${siteName(it.providerKey)}" } ?: "")
+            val gap = cart.bill?.freeDeliveryGap?.let { ", free delivery with ${formatRupees(it)} more" }.orEmpty()
+            "$name: $bill$gap" + if (notes.isEmpty()) "" else " (${notes.joinToString()})"
+        } + (comparison.best?.let { "; cheapest complete cart: ${siteName(it.providerKey)}" } ?: "") +
+            (comparison.plan?.takeIf { it.split }?.let { plan ->
+                "; cheapest with charges is to split it, about ${formatRupees(plan.total)}: " +
+                    plan.parts.joinToString(", ") { part -> part.lines.joinToString(" and ") { it.item.name } + " on " + siteName(part.providerKey) }
+            } ?: "")
 
     /**
      * What the latest search found, per item: the listing picked on each site, a similar one

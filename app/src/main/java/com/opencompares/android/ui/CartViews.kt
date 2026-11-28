@@ -199,7 +199,9 @@ fun CartCard(
     onOpenCart: (String) -> Unit,
     onEmptyAdded: (SiteCart) -> Unit,
     onEmptyCarts: (List<String>) -> Unit,
-    takenOut: (SiteCart) -> Boolean = { false }
+    takenOut: (SiteCart) -> Boolean = { false },
+    /** Leaves each cart with only its part of a split order; null on older cards, whose carts may have changed. */
+    onKeepPlan: ((CartComparison) -> Unit)? = null
 ) {
     Column(
         Modifier
@@ -211,9 +213,40 @@ fun CartCard(
         Text("Price in cart, with all charges", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.height(4.dp))
         val best = comparison.best
-        if (best != null) {
+        val plan = comparison.plan
+        if (plan != null && plan.split) {
+            // Splitting the order beats any one cart, or no one cart has everything.
+            Text("Cheapest: split the order, about ${formatRupees(plan.total)}", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+            Text(
+                comparison.splitSaving?.let { saving ->
+                    "About ${formatRupees(saving)} less than " + (best?.let { "everything on ${siteName(it.providerKey)} (${formatRupees(it.bill!!.toPay)})" } ?: "buying it all on one site")
+                } ?: "No one site had everything, so each item comes from where it costs least with charges.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            plan.parts.forEach { part ->
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "${siteName(part.providerKey)}: ${part.lines.joinToString { it.item.name }}",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                )
+                Hint(
+                    if (part.charges >= 0.5) "${formatRupees(part.items)} + ${formatRupees(part.charges)} charges"
+                    else "${formatRupees(part.items)}, no charges"
+                )
+            }
+            if (comparison.notInPlan.isNotEmpty()) Hint("Not in any cart: ${comparison.notInPlan.joinToString { it.name }}.")
+            if (onKeepPlan != null) {
+                Spacer(Modifier.height(8.dp))
+                Button(onClick = { onKeepPlan(comparison) }, enabled = !busy) { Text("Keep only each site's part") }
+            }
+            Hint(
+                "Each cart still holds the whole list. Keeping each site's part takes out what's bought elsewhere and reads the bills again. " +
+                    "The charges here are from the full carts, and a smaller order can pay more."
+            )
+        } else if (best != null) {
             val name = siteName(best.providerKey)
-            val pay = best.bill!!.toPay
+            val bill = best.bill!!
+            val pay = bill.toPay
             Text("Cheapest: $name, ${formatRupees(pay)}", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
             comparison.runnerUp?.let { next ->
                 val more = next.bill!!.toPay - pay
@@ -223,13 +256,33 @@ fun CartCard(
                     style = MaterialTheme.typography.bodyMedium
                 )
             }
+            // Why the cheapest items aren't the cheapest order.
+            comparison.cheaperItems?.let { other ->
+                val less = (bill.goods ?: 0.0) - (other.bill!!.goods ?: 0.0)
+                val moreCharges = (other.bill.extra ?: 0.0) - (bill.extra ?: 0.0)
+                if (less >= 0.5 && moreCharges >= 0.5) {
+                    Hint("${siteName(other.providerKey)}'s items cost ${formatRupees(less)} less, but its charges are ${formatRupees(moreCharges)} more.")
+                }
+            }
+            bill.freeDeliveryGap?.takeIf { it <= TOP_UP_SHOWN }?.let { gap ->
+                Hint("Add ${formatRupees(gap)} more on $name and its ${formatRupees(bill.deliveryFee)} delivery fee goes away.")
+            }
             Spacer(Modifier.height(8.dp))
             Button(onClick = { onOpenCart(best.providerKey) }) { Text("Open $name cart to order") }
             Hint("You check out on $name yourself; the app never orders or pays.")
+            if (comparison.splitNotWorthIt) Hint("Splitting the order costs more once each site's charges are added.")
         } else if (comparison.billed.isNotEmpty()) {
             Text(
                 "No cart has the whole list and nothing else, so none is called cheapest. Each bill is below.",
                 style = MaterialTheme.typography.bodyMedium
+            )
+        }
+        comparison.mixedCheaper?.let { (cart, estimate) ->
+            val other = siteName(cart.providerKey)
+            Hint(
+                "$other may be cheaper: for your list alone its cart comes to about ${formatRupees(estimate)} with its charges" +
+                    (best?.let { " (${formatRupees(it.bill!!.toPay - estimate)} less)" } ?: "") +
+                    ". Its cart holds other items too; empty it first for an exact bill."
             )
         }
         Spacer(Modifier.height(6.dp))
@@ -240,14 +293,6 @@ fun CartCard(
                     (if (comparison.mixed.size == 1) "its bill isn't" else "their bills aren't") +
                     " compared. Empty those carts first for a fair comparison."
             )
-        }
-        comparison.splitAtLeast?.let { split ->
-            val text = if (comparison.splitNotWorthIt) {
-                "Splitting the order costs at least ${formatRupees(split)} with each site's charges, so it doesn't save money."
-            } else {
-                "Splitting the order would cost at least ${formatRupees(split)}; smaller orders can pay higher charges, so check before splitting."
-            }
-            Hint(text)
         }
         comparison.carts.forEach { cart ->
             Spacer(Modifier.height(10.dp))
@@ -327,7 +372,9 @@ private fun SiteBill(
             }
         }
         bill.extra?.takeIf { it > 0.5 }?.let { Hint("Charges add ${formatRupees(it)} on top of the items.") }
-        bill.freeDeliveryAbove?.let { Hint("Free delivery above ${formatRupees(it)}.") }
+        bill.freeDeliveryGap?.let { gap ->
+            Hint("Free delivery above ${formatRupees(bill.freeDeliveryAbove!!)}: add ${formatRupees(gap)} more to save the ${formatRupees(bill.deliveryFee)} fee.")
+        } ?: bill.freeDeliveryAbove?.let { Hint("Free delivery above ${formatRupees(it)}.") }
     }
     Row {
         TextButton(onClick = { onOpenCart(cart.providerKey) }) { Text("Open cart to order") }
@@ -336,6 +383,9 @@ private fun SiteBill(
         }
     }
 }
+
+/** A free-delivery top-up this small or less is worth pointing out on the card itself. */
+private const val TOP_UP_SHOWN = 150.0
 
 @Composable
 private fun Hint(text: String) {

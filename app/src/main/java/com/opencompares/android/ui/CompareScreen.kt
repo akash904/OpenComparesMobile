@@ -450,6 +450,8 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                         showChat = false
                     },
                     onEmptyAdded = { cart -> viewModel.emptyAdded(store, cart) },
+                    onKeepPlan = { comparison -> viewModel.keepPlan(store, comparison) },
+                    siteKeys = viewModel.visibleProviders.map { it.key },
                     onEmptyCarts = { keys -> emptyChoice = keys },
                     cartCount = { key -> viewModel.siteStatus[key]?.cartCount },
                     onSend = { text -> viewModel.sendShopping(store, text) },

@@ -30,6 +30,7 @@ import com.opencompares.android.shopping.AutoRun
 import com.opencompares.android.shopping.PaneDriver
 import com.opencompares.android.shopping.BasketResult
 import com.opencompares.android.shopping.ShoppingSession
+import com.opencompares.android.shopping.CartComparison
 import com.opencompares.android.shopping.SiteCart
 import com.opencompares.android.web.PageScripts
 import com.opencompares.android.sites.FAR_AWAY_KM
@@ -364,6 +365,11 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
     fun emptyAdded(store: PaneWebViewStore, cart: SiteCart) {
         fullScreenPane = null
         shopping.emptyAdded(paneDriver(store), cart)
+    }
+
+    fun keepPlan(store: PaneWebViewStore, comparison: CartComparison) {
+        fullScreenPane = null
+        shopping.keepPlan(paneDriver(store), comparison)
     }
 
     /** Visible sites whose cart page the app knows, so it can empty them. */

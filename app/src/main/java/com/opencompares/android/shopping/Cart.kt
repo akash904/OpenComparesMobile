@@ -45,6 +45,24 @@ data class Bill(val lines: List<BillLine>, val toPay: Double, val freeDeliveryAb
      * other fees. Discounts lower the items' price; they are not taken off the charges.
      */
     val extra: Double? get() = itemTotal?.let { toPay - (it + discounts) }
+
+    /** The items at the price paid for them: the item total less the bill's discounts. */
+    val goods: Double? get() = itemTotal?.let { it + discounts }
+
+    /** What this bill pays for delivery. */
+    val deliveryFee: Double get() = lines.filter { it.kind == ChargeKind.Delivery }.sumOf { it.amount }
+
+    /**
+     * How much more to buy for free delivery: when this bill pays for delivery and says above
+     * what amount it is free. Null otherwise.
+     */
+    val freeDeliveryGap: Double?
+        get() {
+            val above = freeDeliveryAbove ?: return null
+            val paid = goods ?: return null
+            if (deliveryFee < 0.5 || paid >= above) return null
+            return above - paid
+        }
 }
 
 object BillParser {
@@ -224,6 +242,21 @@ object CartSync {
         }
 }
 
+/** One item of an order, and the listing bought for it. */
+data class OrderLine(val item: WantedItem, val option: ItemOption)
+
+/** Part of an order on one site: the items bought there, and that site's charges. */
+data class OrderPart(val providerKey: String, val lines: List<OrderLine>, val charges: Double) {
+    val items: Double get() = lines.sumOf { it.option.cost }
+    val total: Double get() = items + charges
+}
+
+/** One way to buy the list: all on one site, or split across sites, each paying its own charges. */
+data class OrderPlan(val parts: List<OrderPart>) {
+    val total: Double get() = parts.sumOf { it.total }
+    val split: Boolean get() = parts.size > 1
+}
+
 /** How the filled carts compare, all charges included. */
 class CartComparison(val carts: List<SiteCart>, private val result: BasketResult) {
 
@@ -245,26 +278,91 @@ class CartComparison(val carts: List<SiteCart>, private val result: BasketResult
     val runnerUp: SiteCart? = comparable.getOrNull(1)
 
     /**
-     * The least a split by item could cost: each part's items plus that site's charges as
-     * seen on its full cart. Smaller orders often pay more (small-cart fees, no free
-     * delivery), so the real split costs at least this much. Null without bills for every part.
+     * A cart whose items cost less than [best]'s, but whose charges make the bill dearer: why
+     * the cheapest items aren't the cheapest order. The one with the cheapest items, if any.
      */
-    val splitAtLeast: Double? = run {
-        val split = result.cheapestSplit
-        if (split.size < 2) return@run null
-        var total = 0.0
-        for ((site, options) in split) {
-            val extra = carts.firstOrNull { it.providerKey == site }?.bill?.extra ?: return@run null
-            total += options.sumOf { it.cost } + extra.coerceAtLeast(0.0)
-        }
-        total
+    val cheaperItems: SiteCart? = best?.bill?.goods?.let { bestGoods ->
+        comparable.filter { (it.bill!!.goods ?: return@filter false) < bestGoods - 0.5 }.minByOrNull { it.bill!!.goods!! }
     }
 
-    /** True when splitting the order can't beat [best], even at its cheapest. */
-    val splitNotWorthIt: Boolean
-        get() {
-            val b = best?.bill?.toPay ?: return false
-            val s = splitAtLeast ?: return false
-            return s >= b
-        }
+    /**
+     * Each site's charges as its cart showed them. A cart holding other items too still shows
+     * the site's fees, so it counts here, though its bill doesn't compare.
+     */
+    private val charges: Map<String, Double> = billed
+        .mapNotNull { cart -> cart.bill!!.extra?.let { cart.providerKey to it.coerceAtLeast(0.0) } }
+        .toMap()
+
+    /**
+     * A cart holding other items too, whose bill can't compare, but where the list alone would
+     * cost less than [best]: its items at their prices plus its charges. With that estimate.
+     */
+    val mixedCheaper: Pair<SiteCart, Double>? = mixed
+        .filter { it.complete && it.items.size == result.items.count { plan -> plan.options.isNotEmpty() } }
+        .mapNotNull { cart -> charges[cart.providerKey]?.let { cart to cart.items.sumOf { a -> a.offer.price * a.wanted } + it } }
+        .filter { (_, estimate) -> best?.bill?.toPay?.let { estimate < it - 0.5 } ?: true }
+        .minByOrNull { it.second }
+
+    /** Every way to buy what the carts hold, cheapest first, with one or more sites. */
+    private val plans: List<OrderPlan> = run {
+        val sites = charges.keys.toList()
+        // Each item, on the sites whose cart took all of it, cheapest first.
+        val supply = result.items.map { plan ->
+            plan.options.filter { o ->
+                o.providerKey in charges && carts.any { c -> c.providerKey == o.providerKey && c.items.any { it.item == plan.item && it.complete } }
+            }.map { OrderLine(plan.item, it) }
+        }.filter { it.isNotEmpty() }
+        if (supply.isEmpty() || sites.size > MAX_PLAN_SITES) return@run emptyList()
+        (1 until (1 shl sites.size)).mapNotNull { mask ->
+            val chosen = sites.filterIndexed { i, _ -> mask and (1 shl i) != 0 }.toSet()
+            val picks = supply.map { lines -> lines.firstOrNull { it.option.providerKey in chosen } ?: return@mapNotNull null }
+            val bySite = picks.groupBy { it.option.providerKey }
+            // A site with nothing to buy is just another plan with extra charges.
+            if (bySite.size < chosen.size) return@mapNotNull null
+            OrderPlan(sites.filter { it in chosen }.map { OrderPart(it, bySite.getValue(it), charges.getValue(it)) })
+        }.sortedBy { it.total }
+    }
+
+    /** The cheapest way to buy it all on one site, with that site's charges. */
+    private val single: OrderPlan? = plans.firstOrNull { !it.split }
+
+    /**
+     * The cheapest way to buy what the carts hold, all charges included: one site, or the list
+     * split across sites when that saves at least [SPLIT_MIN_SAVING] (or no one site has it all).
+     * A split's charges are each site's as seen on its full cart; a smaller order can pay more.
+     */
+    val plan: OrderPlan? = plans.firstOrNull()?.let { cheapest ->
+        if (cheapest.split && single != null && single.total - cheapest.total < SPLIT_MIN_SAVING) single else cheapest
+    }
+
+    /** What [plan] saves over buying everything on one site, when it splits the order; null otherwise. */
+    val splitSaving: Double? = plan?.takeIf { it.split }?.let { p -> single?.let { it.total - p.total } }
+
+    /** True when the order could be split, but that costs more once each site's charges are added. */
+    val splitNotWorthIt: Boolean = plan?.split == false && plans.any { it.split }
+
+    /** Items on the list that no cart took, so [plan] leaves them out. */
+    val notInPlan: List<WantedItem> = plan?.let { p ->
+        val inPlan = p.parts.flatMap { part -> part.lines.map { it.item } }.toSet()
+        result.items.filter { it.options.isNotEmpty() && it.item !in inPlan }.map { it.item }
+    }.orEmpty()
+
+    /**
+     * What to take out of each cart so it holds only its part of [plan]: the units the app
+     * added of items bought on another site. Carts outside the plan lose all they were given.
+     */
+    fun removalsForPlan(): Map<String, List<Pair<Offer, Int>>> {
+        val p = plan ?: return emptyMap()
+        return carts.associate { cart ->
+            val keep = p.parts.firstOrNull { it.providerKey == cart.providerKey }?.lines?.map { it.item }.orEmpty()
+            cart.providerKey to cart.items.filter { it.addedByApp > 0 && it.item !in keep }.map { it.offer to it.addedByApp }
+        }.filterValues { it.isNotEmpty() }
+    }
+
+    private companion object {
+        /** A split has to save this much to be worth placing two orders. */
+        const val SPLIT_MIN_SAVING = 20.0
+        /** Sites tried together; 2^6 ways to split is still nothing. */
+        const val MAX_PLAN_SITES = 6
+    }
 }

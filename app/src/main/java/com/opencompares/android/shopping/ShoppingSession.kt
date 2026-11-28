@@ -718,6 +718,18 @@ class ShoppingSession(
         return EmptiedCart(site, removed = (start - left).coerceAtLeast(0), left = left)
     }
 
+    /** Units on the open cart page, once two reads agree (lines can draw one by one); null if none show. */
+    private suspend fun unitsOnPage(driver: PaneDriver, site: String): Int? {
+        var last: Int? = null
+        repeat(UNIT_READS) {
+            val now = cartLines(driver, site, "lines")?.units?.takeIf { it > 0 }
+            if (now != null && now == last) return now
+            last = now
+            delay(READ_INTERVAL_MS)
+        }
+        return last
+    }
+
     private suspend fun cartLines(driver: PaneDriver, site: String, mode: String): CartLines? {
         val view = driver.view(site) ?: return null
         val args = JSONObject().put("mode", mode).put("name", "").put("price", "")
@@ -761,6 +773,11 @@ class ShoppingSession(
         } else null
         val bill = read?.bill
         val emptied = read?.empty == true
+        // The cart badge can miss items in the tab whose bill was read (Flipkart counts only its
+        // main cart, not Minutes): count what the cart page itself holds, less what the app added.
+        val onPage = if (bill != null) unitsOnPage(driver, site) else null
+        val before = onPage?.let { (it - added.sumOf { a -> a.addedByApp }).coerceAtLeast(0) } ?: itemsBefore
+        if (debugLog) Log.d(TAG, "$site cart: badge said $itemsBefore before, page holds $onPage")
         // A new cart can change which address or fees apply; search afresh next time.
         forgetSite(site)
         show(DONE_STEP)
@@ -768,7 +785,7 @@ class ShoppingSession(
             providerKey = site,
             items = added,
             bill = bill,
-            itemsBefore = itemsBefore,
+            itemsBefore = before,
             problem = when {
                 added.all { it.problem == LOGIN_PROBLEM } -> "$name wants you to log in before it lets you add to its cart."
                 added.all { it.problem == LOCATION_PROBLEM } -> "$name wants a delivery address first. Set it with Set up in Your sites."
@@ -795,6 +812,73 @@ class ShoppingSession(
                 if (removed > 0) takenOut += cart
                 add { ChatEntry.FromAssistant(it, "Took $removed item${if (removed == 1) "" else "s"} the app added out of $name's cart.") }
             } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                fail(e)
+            } finally {
+                work = ShoppingWork.Idle
+            }
+        }
+    }
+
+    /**
+     * Leaves each cart with only its part of [comparison]'s plan: takes out the units the app
+     * added of items bought on another site, then reads the bills of the carts in the plan
+     * again, since a smaller order can pay different charges. Says what each now costs.
+     */
+    fun keepPlan(driver: PaneDriver, comparison: CartComparison) {
+        if (work != ShoppingWork.Idle) return
+        val plan = comparison.plan ?: return
+        val removals = comparison.removalsForPlan()
+        val sites = comparison.carts.map { it.providerKey }.filter { it in removals || plan.parts.any { p -> p.providerKey == it } }
+        job = scope.launch {
+            val show = progressShower(driver, "Keeping each cart's part")
+            val lines = java.util.Collections.synchronizedMap(mutableMapOf<String, String>())
+            val paid = java.util.Collections.synchronizedMap(mutableMapOf<String, Double>())
+            try {
+                coroutineScope {
+                    sites.map { site ->
+                        show(site, "waiting")
+                        async {
+                            val name = driver.siteName(site)
+                            val list = removals[site].orEmpty()
+                            val removed = if (list.isEmpty()) 0 else takeOut(driver, site, list) { step -> show(site, step) }
+                            val short = removed == null || removed < list.sumOf { it.second }
+                            val part = plan.parts.firstOrNull { it.providerKey == site }
+                            if (part == null) {
+                                comparison.carts.firstOrNull { it.providerKey == site }?.takeIf { !short }?.let { takenOut += it }
+                                lines[site] = if (short) "$name: couldn't take everything out; check its cart." else "$name: took out what the app added."
+                            } else {
+                                show(site, "reading the bill")
+                                val bill = readBill(driver, site, part.lines.map { it.option.offer })?.bill
+                                bill?.let { paid[site] = it.toPay }
+                                lines[site] = "$name: " + part.lines.joinToString { it.item.name } +
+                                    (bill?.let { ", pay ${formatRupees(it.toPay)}" } ?: ", bill not read") +
+                                    (if (short) ". Some items for other sites are still in it; check before ordering." else "")
+                            }
+                            show(site, DONE_STEP)
+                        }
+                    }.awaitAll()
+                }
+                val text = buildString {
+                    append(if (plan.split) "Each cart now holds only its part of the order:" else "Only ${driver.siteName(plan.parts[0].providerKey)}'s cart holds the list now:")
+                    sites.forEach { s -> lines[s]?.let { append('\n').append(it) } }
+                    if (plan.split && paid.size == plan.parts.size) {
+                        val total = paid.values.sum()
+                        append("\nTogether ${formatRupees(total)}")
+                        val more = total - plan.total
+                        append(
+                            when {
+                                more >= 1 -> ", ${formatRupees(more)} more than estimated: the smaller orders pay more charges."
+                                more <= -1 -> ", ${formatRupees(-more)} less than estimated."
+                                else -> ", as estimated."
+                            }
+                        )
+                    }
+                }
+                add { ChatEntry.FromAssistant(it, text) }
+            } catch (e: CancellationException) {
+                add { ChatEntry.FromAssistant(it, "Stopped. Check each cart before ordering.") }
                 throw e
             } catch (e: Exception) {
                 fail(e)
@@ -1193,6 +1277,8 @@ class ShoppingSession(
         private const val PANE_POLL_MS = 200L
         private const val READ_INTERVAL_MS = 1_500L
         private const val MAX_READS = 8
+        /** Reads of a cart page's units after its bill, looking for two that agree. */
+        private const val UNIT_READS = 4
         /** Fewer linked results than this on a page, and the pane is swiped for more. */
         private const val FEW_OFFERS = 6
         private const val MORE_SWIPES = 3

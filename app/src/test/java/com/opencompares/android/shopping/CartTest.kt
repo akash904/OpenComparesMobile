@@ -163,9 +163,118 @@ class CartTest {
         assertEquals("zepto", c.best!!.providerKey)
         // The card says how much the best one saves against the next.
         assertEquals("blinkit", c.runnerUp!!.providerKey)
-        // Split: 56 + 13 (Zepto's charges) + 50 + 30 (Blinkit's) = 149, at least.
-        assertEquals(149.0, c.splitAtLeast!!, 0.0)
+        // Split: 56 + 13 (Zepto's charges) + 50 + 30 (Blinkit's) = 149, so all on Zepto (124) is the plan.
+        assertEquals(listOf("zepto"), c.plan!!.parts.map { it.providerKey })
+        assertEquals(124.0, c.plan!!.total, 0.0)
+        assertNull(c.splitSaving)
         assertTrue(c.splitNotWorthIt)
+        // Blinkit's items cost less (110 against 111), but its charges make the order dearer.
+        assertEquals("blinkit", c.cheaperItems!!.providerKey)
+        // Nothing to take out when the plan is one cart: the other cart loses all it was given.
+        assertEquals(mapOf("blinkit" to listOf(bMilk to 1, bEggs to 1)), c.removalsForPlan())
+    }
+
+    @Test
+    fun aSplitThatSavesEnoughIsThePlan() {
+        val milk = WantedItem("Milk", "milk", "1 l", 1, id = 1)
+        val eggs = WantedItem("Eggs", "eggs", "6 pcs", 1, id = 2)
+        val bMilk = offer("Milk", 40.0, "1 l")
+        val zMilk = offer("Milk", 70.0, "1 l")
+        val bEggs = offer("Eggs", 80.0, "6 pcs")
+        val zEggs = offer("Eggs", 45.0, "6 pcs")
+        val searches = listOf(
+            ItemSearch(milk, listOf(page("blinkit", bMilk), page("zepto", zMilk))),
+            ItemSearch(eggs, listOf(page("blinkit", bEggs), page("zepto", zEggs)))
+        )
+        val p = MatchPrompts.build(searches) { it }
+        val m = MatchParser.parse("""{"items":[{"item":1,"ids":["1a1","1b1"]},{"item":2,"ids":["2a1","2b1"]}]}""", p)
+        val result = BasketResult.from(searches, m, listOf("blinkit", "zepto"))
+        val blinkit = SiteCart(
+            "blinkit", listOf(added(milk, bMilk), added(eggs, bEggs)),
+            Bill(listOf(BillLine("Items total", 120.0), BillLine("Delivery charge", 0.0)), 120.0, null), 0, null
+        )
+        val zepto = SiteCart(
+            "zepto", listOf(added(milk, zMilk), added(eggs, zEggs)),
+            Bill(listOf(BillLine("Item Total", 115.0), BillLine("Handling Fee", 5.0)), 120.0, null), 0, null
+        )
+        val c = CartComparison(listOf(blinkit, zepto), result)
+        // Milk on Blinkit (40, no charges) and eggs on Zepto (45 + 5) is 90, against 120 on either.
+        val plan = c.plan!!
+        assertTrue(plan.split)
+        assertEquals(90.0, plan.total, 0.0)
+        assertEquals(listOf(milk), plan.parts.first { it.providerKey == "blinkit" }.lines.map { it.item })
+        assertEquals(30.0, c.splitSaving!!, 0.0)
+        assertFalse(c.splitNotWorthIt)
+        // Each cart keeps only its part.
+        assertEquals(mapOf("blinkit" to listOf(bEggs to 1), "zepto" to listOf(zMilk to 1)), c.removalsForPlan())
+    }
+
+    @Test
+    fun withoutOneSiteForEverythingThePlanSplits() {
+        val trimmer = WantedItem("Trimmer", "trimmer", null, 1, id = 1)
+        val earbuds = WantedItem("Earbuds", "earbuds", null, 1, id = 2)
+        val aTrimmer = offer("Philips trimmer", 1499.0, "1 pc")
+        val fEarbuds = offer("boAt earbuds", 999.0, "1 pc")
+        val searches = listOf(
+            ItemSearch(trimmer, listOf(page("amazon", aTrimmer))),
+            ItemSearch(earbuds, listOf(page("flipkart", fEarbuds)))
+        )
+        val p = MatchPrompts.build(searches) { it }
+        val m = MatchParser.parse("""{"items":[{"item":1,"ids":["1a1"]},{"item":2,"ids":["2b1"]}]}""", p)
+        val result = BasketResult.from(searches, m, listOf("amazon", "flipkart"))
+        val amazon = SiteCart("amazon", listOf(added(trimmer, aTrimmer)), Bill(listOf(BillLine("Items", 1499.0), BillLine("Marketplace Fee", 5.0)), 1504.0, null), 0, null)
+        val flipkart = SiteCart("flipkart", listOf(added(earbuds, fEarbuds)), Bill(listOf(BillLine("Selling Price", 999.0)), 999.0, null), 0, null)
+        val c = CartComparison(listOf(amazon, flipkart), result)
+        assertNull(c.best)
+        assertEquals(2503.0, c.plan!!.total, 0.0)
+        assertEquals(setOf("amazon", "flipkart"), c.plan!!.parts.map { it.providerKey }.toSet())
+        // There's no one-site order to compare with.
+        assertNull(c.splitSaving)
+        assertTrue(c.notInPlan.isEmpty())
+        assertTrue(c.removalsForPlan().isEmpty())
+    }
+
+    @Test
+    fun aCartWithOtherItemsCanStillBeTheCheaperPlace() {
+        // The phone test: Flipkart's Minutes cart also held the shopper's atta (₹244).
+        val trimmer = WantedItem("Trimmer", "trimmer", null, 1, id = 1)
+        val cable = WantedItem("Cable", "cable", null, 1, id = 2)
+        val aTrimmer = offer("Philips OneBlade", 1678.0, "1 pc")
+        val fTrimmer = offer("PHILIPS OneBlade", 1599.0, "1 pc")
+        val aCable = offer("Portronics cable", 202.0, "1 pc")
+        val fCable = offer("boAt cable", 199.0, "1 pc")
+        val searches = listOf(
+            ItemSearch(trimmer, listOf(page("amazon", aTrimmer), page("flipkart", fTrimmer))),
+            ItemSearch(cable, listOf(page("amazon", aCable), page("flipkart", fCable)))
+        )
+        val p = MatchPrompts.build(searches) { it }
+        val m = MatchParser.parse("""{"items":[{"item":1,"ids":["1a1","1b1"]},{"item":2,"ids":["2a1","2b1"]}]}""", p)
+        val result = BasketResult.from(searches, m, listOf("amazon", "flipkart"))
+        val amazon = SiteCart(
+            "amazon", listOf(added(trimmer, aTrimmer), added(cable, aCable)),
+            Bill(listOf(BillLine("Items", 1880.0), BillLine("Delivery", 0.0), BillLine("Marketplace Fee", 5.0)), 1885.0, null), 0, null
+        )
+        val flipkart = SiteCart(
+            "flipkart", listOf(added(trimmer, fTrimmer), added(cable, fCable)),
+            Bill(listOf(BillLine("Selling Price", 3365.0), BillLine("Fees", 55.0), BillLine("Discounts", -1323.0)), 2097.0, null), 1, null
+        )
+        val c = CartComparison(listOf(amazon, flipkart), result)
+        assertEquals("amazon", c.best!!.providerKey)
+        assertEquals(listOf(flipkart), c.mixed)
+        // The list alone on Flipkart: 1,599 + 199 + its ₹55 fees.
+        assertEquals("flipkart", c.mixedCheaper!!.first.providerKey)
+        assertEquals(1853.0, c.mixedCheaper!!.second, 0.0)
+    }
+
+    @Test
+    fun freeDeliveryGapIsWhatIsLeftToBuy() {
+        val paying = Bill(listOf(BillLine("Item Total", 180.0), BillLine("Discount", -20.0), BillLine("Delivery Fee", 30.0)), 190.0, 199.0)
+        // Items at 160 after the discount, so 39 more for free delivery.
+        assertEquals(39.0, paying.freeDeliveryGap!!, 0.001)
+        val free = Bill(listOf(BillLine("Item Total", 180.0), BillLine("Delivery Fee", 0.0)), 180.0, 199.0)
+        assertNull(free.freeDeliveryGap)
+        val above = Bill(listOf(BillLine("Item Total", 250.0), BillLine("Delivery Fee", 30.0)), 280.0, 199.0)
+        assertNull(above.freeDeliveryGap)
     }
 
     @Test
