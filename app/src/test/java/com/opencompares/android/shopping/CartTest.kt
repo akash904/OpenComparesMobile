@@ -131,6 +131,8 @@ class CartTest {
         )
         val c = CartComparison(listOf(blinkit, zepto), result)
         assertEquals("zepto", c.best!!.providerKey)
+        // The card says how much the best one saves against the next.
+        assertEquals("blinkit", c.runnerUp!!.providerKey)
         // Split: 56 + 13 (Zepto's charges) + 50 + 30 (Blinkit's) = 149, at least.
         assertEquals(149.0, c.splitAtLeast!!, 0.0)
         assertTrue(c.splitNotWorthIt)
@@ -165,6 +167,8 @@ class CartTest {
         assertEquals(3, zepto.otherItems)
         assertEquals(listOf(zepto), c.mixed)
         assertEquals("blinkit", c.best!!.providerKey)
+        // A mixed cart isn't compared, so it isn't the one the best is measured against either.
+        assertNull(c.runnerUp)
 
         // Units of a listed product that were already there aren't "other" items.
         val again = SiteCart("zepto", listOf(AddedItem(milk, zMilk, 2, before = 1, inCart = 2, problem = null)), null, 1, null)

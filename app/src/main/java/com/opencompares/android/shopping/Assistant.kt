@@ -13,7 +13,9 @@ enum class AssistantAction(val wire: String) {
     /** Show the shopping list as a card. */
     ShowList("show_list"),
     /** Put the list in the site carts and read the bills, after the shopper confirms the sites. */
-    FillCarts("fill_carts");
+    FillCarts("fill_carts"),
+    /** Show a site's cart, so the shopper can check out there; the cheapest filled one without a site. */
+    OpenCart("open_cart");
 
     companion object {
         fun from(wire: String?): AssistantAction = entries.firstOrNull { it.wire == wire?.trim()?.lowercase() } ?: None
@@ -29,6 +31,8 @@ data class AssistantTurn(
     val reply: String?,
     val items: List<WantedItem>?,
     val action: AssistantAction,
+    /** The site named for [AssistantAction.OpenCart], as the shopper or the chat called it. */
+    val site: String? = null,
     val suggestions: List<String> = emptyList()
 )
 
@@ -56,6 +60,8 @@ object AssistantPrompts {
         - "show_list": show the shopping list.
         - "fill_carts": put the list in the site carts and read the real bills; the shopper confirms the sites
           first. Use it when they ask to add to cart, fill the carts or get the order ready.
+        - "open_cart": open a site's cart, where the shopper checks out themselves. Put the site's name in "site",
+          or null for the cheapest cart the app filled. Use it when they want to order, check out or see a cart.
         - "none": nothing more.
         Do it instead of telling the shopper to do it, and never send them to another app: you are the app.
         When they say "you decide", "your choice" or "pick one", choose yourself and say what you chose. Ask a
@@ -84,7 +90,8 @@ object AssistantPrompts {
         - reply: friendly and short, one or two sentences; up to four when giving advice. Plain text, no markdown.
         - items: null when this message doesn't change the list; otherwise the whole updated list, like
           [{"id":1,"name":"Amul Taaza toned milk","search":"amul taaza milk","want":"1 l","count":2},{"id":null,"name":"Bread","search":"bread","want":null,"count":1}]
-        - action: "none", "search", "show_list" or "fill_carts".
+        - action: "none", "search", "show_list", "fill_carts" or "open_cart".
+        - site: only with "open_cart": the site's name, or null for the cheapest filled cart. Leave it out otherwise.
         - suggestions: up to 3 short replies the shopper is likely to send next, in their own words (2 to 5 words
           each), that move the shopping forward, such as "Search prices", "Show cheaper ones", "Add it to the cart"
           or an answer to your question. None that repeat what is happening now. [] if nothing fits.
@@ -191,6 +198,7 @@ object AssistantPrompts {
             reply = json.optString("reply").trim().ifEmpty { null }?.take(MAX_REPLY_CHARS),
             items = items,
             action = AssistantAction.from(json.optString("action")),
+            site = if (json.isNull("site")) null else json.optString("site").trim().ifEmpty { null },
             suggestions = suggestions
         )
     }

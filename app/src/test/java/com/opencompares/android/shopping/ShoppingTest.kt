@@ -104,6 +104,16 @@ class ShoppingTest {
     }
 
     @Test
+    fun openingACartCanNameTheSite() {
+        val named = AssistantPrompts.parse("""{"reply":"Opening Zepto.","items":null,"action":"open_cart","site":"Zepto"}""")
+        assertEquals(AssistantAction.OpenCart, named.action)
+        assertEquals("Zepto", named.site)
+        // No site means the cheapest filled cart.
+        assertNull(AssistantPrompts.parse("""{"reply":"Opening the cheapest.","items":null,"action":"open_cart","site":null}""").site)
+        assertNull(AssistantPrompts.parse("""{"reply":"Ok.","action":"open_cart","site":"  "}""").site)
+    }
+
+    @Test
     fun quickRepliesAreShortAndFew() {
         val turn = AssistantPrompts.parse(
             """{"reply":"Found two mats.","items":null,"action":"none","suggestions":

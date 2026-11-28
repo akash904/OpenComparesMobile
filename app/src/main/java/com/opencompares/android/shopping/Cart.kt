@@ -204,10 +204,16 @@ class CartComparison(val carts: List<SiteCart>, private val result: BasketResult
     /** Billed carts that also hold items not on the list, so their bills aren't comparable. */
     val mixed: List<SiteCart> = billed.filter { it.otherItems > 0 }
 
-    /** The cheapest bill among carts that hold the whole list (as far as it was found) and nothing else. */
-    val best: SiteCart? = billed
+    /** Carts that hold the whole list (as far as it was found) and nothing else, so their bills compare. */
+    private val comparable: List<SiteCart> = billed
         .filter { it.complete && it.otherItems == 0 && it.items.size == result.items.count { plan -> plan.options.isNotEmpty() } }
-        .minByOrNull { it.bill!!.toPay }
+        .sortedBy { it.bill!!.toPay }
+
+    /** The cheapest bill among the comparable carts. */
+    val best: SiteCart? = comparable.firstOrNull()
+
+    /** The next cheapest comparable cart, to say how much [best] saves. */
+    val runnerUp: SiteCart? = comparable.getOrNull(1)
 
     /**
      * The least a split by item could cost: each part's items plus that site's charges as

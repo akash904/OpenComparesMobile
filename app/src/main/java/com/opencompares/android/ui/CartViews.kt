@@ -13,8 +13,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -24,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -172,7 +178,10 @@ fun EmptyCartsDialog(
     )
 }
 
-/** Each filled cart's real bill, and what that means for where to order. */
+/**
+ * Each filled cart's real bill, answer first: the cheapest cart, how much it saves, and a
+ * button to order there. Every site's bill opens on a tap.
+ */
 @Composable
 fun CartCard(
     comparison: CartComparison,
@@ -189,15 +198,31 @@ fun CartCard(
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
             .padding(12.dp)
     ) {
-        Text("Real totals, with all charges", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-        Spacer(Modifier.height(6.dp))
+        Text("Real totals, with all charges", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.height(4.dp))
         val best = comparison.best
         if (best != null) {
+            val name = siteName(best.providerKey)
+            val pay = best.bill!!.toPay
+            Text("Cheapest: $name, ${formatRupees(pay)}", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+            comparison.runnerUp?.let { next ->
+                val more = next.bill!!.toPay - pay
+                Text(
+                    if (more >= 0.5) "${formatRupees(more)} less than ${siteName(next.providerKey)} (${formatRupees(next.bill.toPay)})"
+                    else "The same as ${siteName(next.providerKey)}",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = { onOpenCart(best.providerKey) }) { Text("Open $name cart to order") }
+            Hint("You check out on $name yourself; the app never orders or pays.")
+        } else if (comparison.billed.isNotEmpty()) {
             Text(
-                "Cheapest for the whole list: ${siteName(best.providerKey)}, ${formatRupees(best.bill!!.toPay)} to pay",
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                "No cart has the whole list and nothing else, so none is called cheapest. Each bill is below.",
+                style = MaterialTheme.typography.bodyMedium
             )
         }
+        Spacer(Modifier.height(6.dp))
         if (comparison.mixed.isNotEmpty()) {
             val names = comparison.mixed.joinToString(" and ") { siteName(it.providerKey) }
             Hint(
@@ -228,6 +253,7 @@ fun CartCard(
     }
 }
 
+/** One site's bill: a line with what to pay, which opens to the bill's lines and the cart buttons. */
 @Composable
 private fun SiteBill(
     cart: SiteCart,
@@ -237,16 +263,40 @@ private fun SiteBill(
     onOpenCart: (String) -> Unit,
     onEmptyAdded: (SiteCart) -> Unit
 ) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+    var open by rememberSaveable(cart.providerKey) { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().clickable { open = !open },
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         Text(
             if (isBest) "$name · Cheapest" else name,
             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = if (isBest) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+            color = if (isBest) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
         )
         cart.bill?.let {
             Text("${formatRupees(it.toPay)} to pay", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold))
         }
+        Icon(
+            if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+            contentDescription = if (open) "Hide the bill" else "Show the bill",
+            modifier = Modifier.padding(start = 4.dp)
+        )
     }
+    // Problems show even with the bill folded away.
+    cart.otherItems.takeIf { it > 0 }?.let {
+        Text(
+            "The cart already had $it other item${if (it == 1) "" else "s"}; they're in this bill too.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error
+        )
+    }
+    cart.items.filter { it.problem != null }.forEach {
+        Text("${it.item.name}: ${it.problem}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+    }
+    cart.problem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+    if (!open) return
     val bill = cart.bill
     if (bill != null) {
         bill.lines.forEach { line ->
@@ -265,17 +315,6 @@ private fun SiteBill(
         bill.extra?.takeIf { it > 0.5 }?.let { Hint("Charges add ${formatRupees(it)} on top of the items.") }
         bill.freeDeliveryAbove?.let { Hint("Free delivery above ${formatRupees(it)}.") }
     }
-    cart.otherItems.takeIf { it > 0 }?.let {
-        Text(
-            "The cart already had $it other item${if (it == 1) "" else "s"}; they're in this bill too.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.error
-        )
-    }
-    cart.items.filter { it.problem != null }.forEach {
-        Text("${it.item.name}: ${it.problem}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-    }
-    cart.problem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
     Row {
         TextButton(onClick = { onOpenCart(cart.providerKey) }) { Text("Open cart to order") }
         if (cart.items.any { it.addedByApp > 0 }) {

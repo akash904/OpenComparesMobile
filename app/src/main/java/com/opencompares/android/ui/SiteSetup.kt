@@ -84,7 +84,9 @@ fun SitesCard(
 ) {
     val readyCount = rows.count { it.ready }
     val active = rows.size
-    var expanded by rememberSaveable { mutableStateOf(true) }
+    // Open while something needs setting up; once every site is ready, one line, unless opened.
+    var toggled by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val expanded = toggled ?: (readyCount < active || deliveryText == null)
     var changingPlace by rememberSaveable { mutableStateOf(false) }
 
     Column(
@@ -95,7 +97,7 @@ fun SitesCard(
             .padding(12.dp)
     ) {
         Row(
-            Modifier.fillMaxWidth().clickable { expanded = !expanded },
+            Modifier.fillMaxWidth().clickable { toggled = !expanded },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -106,7 +108,18 @@ fun SitesCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        if (!expanded) return@Column
+        if (!expanded) {
+            deliveryText?.let {
+                Text(
+                    "Delivering to $it",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                )
+            }
+            return@Column
+        }
 
         // Delivery location, shared by every site.
         Spacer(Modifier.height(8.dp))

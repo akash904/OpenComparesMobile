@@ -34,6 +34,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -46,6 +47,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,6 +58,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -110,6 +113,13 @@ fun ShoppingChat(
     val lastResultId = session.entries.lastOrNull { it is ChatEntry.ResultCard }?.id
     // The result whose carts the shopper is about to fill, while the confirm dialog is open.
     var confirming by remember { mutableStateOf<BasketResult?>(null) }
+    // The assistant was asked to open a cart: show it, as the cart card's button does.
+    LaunchedEffect(session.openCartRequest) {
+        session.openCartRequest?.let { key ->
+            session.openCartRequestShown()
+            onOpenCart(key)
+        }
+    }
     // The assistant was asked to fill the carts: ask which sites, as the button does.
     LaunchedEffect(session.fillRequest) {
         session.fillRequest?.let { result ->
@@ -243,23 +253,27 @@ fun ShoppingChat(
 /** The auto mode switch above the message box, saying what sending will do. */
 @Composable
 private fun AutoModeRow(on: Boolean, emptyFirst: Boolean, onClick: () -> Unit) {
+    // One line: what auto mode does is explained in its dialog.
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 12.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(Modifier.weight(1f)) {
-            Text("Auto mode", style = MaterialTheme.typography.labelLarge)
-            Text(
-                when {
-                    !on -> "Off: you check prices, then confirm before carts are filled."
-                    emptyFirst -> "On: your list goes straight to carts and real totals. Carts are emptied first."
-                    else -> "On: your list goes straight to carts and real totals."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+        Text("Auto mode", style = MaterialTheme.typography.labelLarge)
+        Text(
+            when {
+                !on -> " · off: you confirm before carts are filled"
+                emptyFirst -> " · on: straight to carts, emptied first"
+                else -> " · on: straight to carts"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 40.dp) {
+            Switch(checked = on, onCheckedChange = { onClick() }, modifier = Modifier.scale(0.8f))
         }
-        Switch(checked = on, onCheckedChange = { onClick() })
     }
 }
 

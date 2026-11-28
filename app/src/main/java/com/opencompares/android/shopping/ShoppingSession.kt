@@ -150,6 +150,17 @@ class ShoppingSession(
         fillRequest = null
     }
 
+    /** A site whose cart the assistant was asked to open; the chat opens it and calls [openCartRequestShown]. */
+    var openCartRequest by mutableStateOf<String?>(null)
+        private set
+
+    fun openCartRequestShown() {
+        openCartRequest = null
+    }
+
+    /** The latest real totals, so "order it" can open the cheapest cart. */
+    private var lastComparison: CartComparison? = null
+
     /** The latest search's prices, which ChatGPT sees with each message. */
     private var lastResult: BasketResult? = null
 
@@ -190,8 +201,8 @@ class ShoppingSession(
         work = ShoppingWork.Thinking
         job = scope.launch {
             try {
-                val (changed, action) = converse(text, driver)
-                act(driver, action, changed, auto)
+                val (changed, turn) = converse(text, driver)
+                act(driver, turn, changed, auto)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -202,8 +213,8 @@ class ShoppingSession(
         }
     }
 
-    /** Has ChatGPT answer [text] and applies its list. Returns whether the list changed, and its action. */
-    private suspend fun converse(text: String, driver: PaneDriver): Pair<Boolean, AssistantAction> {
+    /** Has ChatGPT answer [text] and applies its list. Returns whether the list changed, and the answer. */
+    private suspend fun converse(text: String, driver: PaneDriver): Pair<Boolean, AssistantTurn> {
         // Skips the greeting, and the message itself, which goes last on its own.
         val history = AssistantPrompts.history(entries.drop(1).dropLast(1), driver::siteName)
         val prices = lastResult?.let { result ->
@@ -215,18 +226,23 @@ class ShoppingSession(
         if (debugLog) Log.d(TAG, "assistant reply: $reply")
         val turn = AssistantPrompts.parse(reply)
         turn.reply?.let { r -> add { ChatEntry.FromAssistant(it, r, suggestions = turn.suggestions) } }
-        val updated = turn.items ?: return false to turn.action
+        val updated = turn.items ?: return false to turn
         val (items, next) = ListDiff.assignIds(list, updated, nextItemId)
         nextItemId = next
         val diff = ListDiff.between(list, items)
         val changed = !diff.isEmpty && items.isNotEmpty()
         if (changed) add { ChatEntry.ListCard(it, items, diff.takeIf { list.isNotEmpty() }) }
         list = items
-        return changed to turn.action
+        return changed to turn
     }
 
     /** Does what ChatGPT asked for after a message. */
-    private suspend fun act(driver: PaneDriver, action: AssistantAction, changed: Boolean, auto: AutoRun?) {
+    private suspend fun act(driver: PaneDriver, turn: AssistantTurn, changed: Boolean, auto: AutoRun?) {
+        val action = turn.action
+        if (action == AssistantAction.OpenCart) {
+            openCart(driver, turn.site)
+            return
+        }
         if (list.isEmpty()) return
         // A question or a reply that leaves the list as it was needs no new carts.
         if (auto != null && (changed || action == AssistantAction.Search || action == AssistantAction.FillCarts)) {
@@ -243,6 +259,21 @@ class ShoppingSession(
                 val result = lastResult?.takeIf { r -> r.items.map { it.item } == list } ?: searchAll(driver)
                 if (result != null) fillRequest = result
             }
+            AssistantAction.OpenCart -> Unit
+        }
+    }
+
+    /** Asks the chat to show the cart of the site called [siteName], or else the cheapest filled cart. */
+    private fun openCart(driver: PaneDriver, siteName: String?) {
+        val named = siteName?.let { name ->
+            driver.siteKeys.firstOrNull { driver.siteName(it).equals(name, ignoreCase = true) }
+                ?: driver.siteKeys.firstOrNull { driver.siteName(it).contains(name, ignoreCase = true) || name.contains(driver.siteName(it), ignoreCase = true) }
+        }
+        val key = named ?: lastComparison?.best?.providerKey
+        if (key != null) {
+            openCartRequest = key
+        } else {
+            add { ChatEntry.FromAssistant(it, "Fill the carts first, so I know which one is cheapest, or tell me which site's cart to open.") }
         }
     }
 
@@ -367,7 +398,9 @@ class ShoppingSession(
         list = emptyList()
         hasResults = false
         lastResult = null
+        lastComparison = null
         fillRequest = null
+        openCartRequest = null
         nextItemId = 1
         owned = emptyList()
         work = ShoppingWork.Idle
@@ -413,7 +446,9 @@ class ShoppingSession(
             owned = CartSync.afterFill(owned, carts)
             // Same order as the sites were listed, whichever finished first.
             val ordered = siteKeys.mapNotNull { k -> carts.firstOrNull { it.providerKey == k } }
-            add { ChatEntry.CartCard(it, CartComparison(ordered, result)) }
+            val comparison = CartComparison(ordered, result)
+            lastComparison = comparison
+            add { ChatEntry.CartCard(it, comparison) }
         } catch (e: CancellationException) {
             val done = carts.toList()
             owned = CartSync.afterFill(owned, done)
