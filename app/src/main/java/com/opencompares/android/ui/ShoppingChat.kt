@@ -269,7 +269,7 @@ fun ShoppingChat(
             HorizontalDivider()
             if (session.list.isNotEmpty()) {
                 // The newest prices, if they are for the list as it is now and some site has items:
-                // then the bar offers the real totals, so the button never scrolls out of reach.
+                // then the bar offers Price with charges, so the button never scrolls out of reach.
                 val current = (session.entries.lastOrNull { it is ChatEntry.ResultCard } as? ChatEntry.ResultCard)?.result
                     ?.takeIf { r -> r.items.map { it.item } == session.list && r.sites.any { it.found.isNotEmpty() } }
                 ListBar(
@@ -512,7 +512,7 @@ private fun ListBar(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                     modifier = Modifier.padding(end = 4.dp).height(34.dp)
                 ) {
-                    Text("Check real totals", style = MaterialTheme.typography.labelLarge)
+                    Text("Price with charges", style = MaterialTheme.typography.labelLarge)
                 }
             } else {
                 TextButton(onClick = onFindPrices, enabled = canSearch) {
@@ -531,7 +531,7 @@ private fun ListBar(
                     }
                 }
                 if (onCheckTotals != null) {
-                    Hint("Check real totals adds the items to each site's cart, after you confirm, and reads the bill. Nothing is ordered.")
+                    Hint("Price with charges adds the items to each site's cart, after you confirm, and reads the bill. Nothing is ordered.")
                     TextButton(onClick = onFindPrices, enabled = canSearch, contentPadding = PaddingValues(0.dp)) {
                         Text("Update prices")
                     }
@@ -619,7 +619,7 @@ private fun ResultCard(
         Summary(result, siteName)
         if (onCheckTotals != null && result.sites.any { it.found.isNotEmpty() }) {
             Spacer(Modifier.height(8.dp))
-            Button(onClick = onCheckTotals) { Text("Check real totals with charges") }
+            Button(onClick = onCheckTotals) { Text("See price with delivery & charges") }
             Hint("Adds the items to each site's cart, after you confirm, and reads the bill. Nothing is ordered.")
         }
         if (entry.needLogin.isNotEmpty()) {

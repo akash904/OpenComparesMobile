@@ -62,7 +62,7 @@ fun CartConfirmDialog(
     var emptyFirst by remember { mutableStateOf(emptyFirstAtStart) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Check real totals") },
+        title = { Text("Price with charges") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(
@@ -198,7 +198,7 @@ fun CartCard(
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
             .padding(12.dp)
     ) {
-        Text("Real totals, with all charges", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        Text("Price in cart, with all charges", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.height(4.dp))
         val best = comparison.best
         if (best != null) {
