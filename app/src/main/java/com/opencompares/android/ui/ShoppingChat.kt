@@ -268,11 +268,16 @@ fun ShoppingChat(
             if (compact) return@Column
             HorizontalDivider()
             if (session.list.isNotEmpty()) {
+                // The newest prices, if they are for the list as it is now and some site has items:
+                // then the bar offers the real totals, so the button never scrolls out of reach.
+                val current = (session.entries.lastOrNull { it is ChatEntry.ResultCard } as? ChatEntry.ResultCard)?.result
+                    ?.takeIf { r -> r.items.map { it.item } == session.list && r.sites.any { it.found.isNotEmpty() } }
                 ListBar(
                     items = session.list,
                     isUpdate = session.hasResults,
                     canSearch = work == ShoppingWork.Idle,
-                    onFindPrices = onFindPrices
+                    onFindPrices = onFindPrices,
+                    onCheckTotals = current?.let { result -> { confirming = result } }
                 )
             }
             AutoModeRow(autoMode, autoEmptyFirst, onClick = { autoSetup = true })
@@ -456,11 +461,18 @@ private fun changeNote(items: List<WantedItem>, diff: ListDiff?): String {
 }
 
 /**
- * The shopping list, pinned above the message box: one line with the prices button, which
- * opens to show every item.
+ * The shopping list, pinned above the message box: one line with the next step, which opens
+ * to show every item. With prices for the list as it is, the step is [onCheckTotals];
+ * otherwise it is finding prices.
  */
 @Composable
-private fun ListBar(items: List<WantedItem>, isUpdate: Boolean, canSearch: Boolean, onFindPrices: () -> Unit) {
+private fun ListBar(
+    items: List<WantedItem>,
+    isUpdate: Boolean,
+    canSearch: Boolean,
+    onFindPrices: () -> Unit,
+    onCheckTotals: (() -> Unit)?
+) {
     var open by rememberSaveable { mutableStateOf(false) }
     Column(
         Modifier
@@ -493,8 +505,19 @@ private fun ListBar(items: List<WantedItem>, isUpdate: Boolean, canSearch: Boole
                     )
                 }
             }
-            TextButton(onClick = onFindPrices, enabled = canSearch) {
-                Text(if (isUpdate) "Update prices" else "Find prices")
+            if (onCheckTotals != null) {
+                Button(
+                    onClick = onCheckTotals,
+                    enabled = canSearch,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(end = 4.dp).height(34.dp)
+                ) {
+                    Text("Check real totals", style = MaterialTheme.typography.labelLarge)
+                }
+            } else {
+                TextButton(onClick = onFindPrices, enabled = canSearch) {
+                    Text(if (isUpdate) "Update prices" else "Find prices")
+                }
             }
         }
         if (open) {
@@ -507,10 +530,17 @@ private fun ListBar(items: List<WantedItem>, isUpdate: Boolean, canSearch: Boole
                         }
                     }
                 }
-                Hint(
-                    if (isUpdate) "Update prices searches again only for new or changed items."
-                    else "Find prices searches each site for every item, with your logins and location."
-                )
+                if (onCheckTotals != null) {
+                    Hint("Check real totals adds the items to each site's cart, after you confirm, and reads the bill. Nothing is ordered.")
+                    TextButton(onClick = onFindPrices, enabled = canSearch, contentPadding = PaddingValues(0.dp)) {
+                        Text("Update prices")
+                    }
+                } else {
+                    Hint(
+                        if (isUpdate) "Update prices searches again only for new or changed items."
+                        else "Find prices searches each site for every item, with your logins and location."
+                    )
+                }
             }
         }
     }
