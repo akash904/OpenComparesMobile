@@ -121,6 +121,16 @@ class ShoppingAgentTest {
         assertEquals(126.0, used.sites.first { it.providerKey == "flipkart" }.subtotal, 0.0)
         // Using the pick it already has changes nothing on that site.
         assertEquals(after.options, used.withPick(0, after.options.first()).items.single().options)
+
+        // The card marks the change against what was picked first.
+        val change = after.changes.single()
+        assertEquals("India Gate Mogra Basmati Rice", change.original!!.offer.name)
+        assertEquals("Daawat Delight Basmati", change.now.offer.name)
+        assertTrue(after.isYourPick(after.options.first()))
+        // Going back to the first pick clears the mark.
+        val back = used.withPick(0, after.alternatives.single()).items.single()
+        assertTrue(back.changes.isEmpty())
+        assertEquals("India Gate Mogra Basmati Rice", back.options.first { it.providerKey == "flipkart" }.offer.name)
     }
 
     @Test

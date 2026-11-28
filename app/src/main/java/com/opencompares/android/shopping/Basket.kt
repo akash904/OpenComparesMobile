@@ -176,14 +176,23 @@ data class ItemPlan(
      * Other good choices the shopping agent shortlisted, on any site, the same site as a pick
      * included, best first. Not counted in totals or put in carts until chosen.
      */
-    val alternatives: List<ItemOption> = emptyList()
+    val alternatives: List<ItemOption> = emptyList(),
+    /** Picks the shopper changed with Use this, one per site, against what was picked first. */
+    val changes: List<PickChange> = emptyList()
 ) {
     val cheapest: ItemOption? get() = options.firstOrNull()
+
+    /** True when [option] is in use because the shopper chose it, not because it was picked for them. */
+    fun isYourPick(option: ItemOption): Boolean =
+        changes.any { it.now.providerKey == option.providerKey && it.now.offer == option.offer }
 
     /** True when one site is cheaper than every other, not just tied for cheapest. */
     val hasClearCheapest: Boolean
         get() = options.size > 1 && options[1].cost - options[0].cost >= 0.005
 }
+
+/** A site's pick the shopper changed: what was picked there first (null if nothing was), and now. */
+data class PickChange(val original: ItemOption?, val now: ItemOption)
 
 /** What one site can supply, before delivery and other charges. */
 data class SiteTotal(val providerKey: String, val found: List<ItemOption>, val missing: List<WantedItem>) {
@@ -227,11 +236,17 @@ class BasketResult(val items: List<ItemPlan>, siteKeys: List<String>) {
      */
     fun withPick(index: Int, option: ItemOption): BasketResult {
         val plan = items.getOrNull(index) ?: return this
-        val replaced = plan.options.firstOrNull { it.providerKey == option.providerKey }?.takeIf { it != option }
+        if (option in plan.options) return this
+        val replaced = plan.options.firstOrNull { it.providerKey == option.providerKey }
+        // Each site keeps what was picked there first: going back to it clears the change.
+        val earlier = plan.changes.firstOrNull { it.now.providerKey == option.providerKey }
+        val original = if (earlier != null) earlier.original else replaced
+        val others = plan.changes.filter { it.now.providerKey != option.providerKey }
         val updated = plan.copy(
             options = (plan.options.filter { it.providerKey != option.providerKey } + option).sortedBy { it.cost },
             alternatives = listOfNotNull(replaced) + plan.alternatives.filter { it != option },
-            similar = plan.similar.filter { it != option }
+            similar = plan.similar.filter { it != option },
+            changes = if (original == option) others else others + PickChange(original, option)
         )
         return BasketResult(items.mapIndexed { i, p -> if (i == index) updated else p }, (sites.map { it.providerKey } + option.providerKey).distinct())
     }

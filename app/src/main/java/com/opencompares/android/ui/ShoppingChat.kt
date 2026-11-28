@@ -81,6 +81,7 @@ import com.opencompares.android.shopping.ListDiff
 import com.opencompares.android.shopping.ItemPlan
 import com.opencompares.android.shopping.ShoppingSession
 import com.opencompares.android.shopping.ShoppingWork
+import com.opencompares.android.shopping.shortName
 import com.opencompares.android.shopping.SiteActivity
 import com.opencompares.android.shopping.WantedItem
 import com.opencompares.android.shopping.describe
@@ -794,7 +795,18 @@ private fun ItemRows(
     plan.options.forEach { option ->
         OptionRow(
             option, isCheapest = plan.hasClearCheapest && option == plan.cheapest, siteName(option.providerKey), { onView(plan, option, false) },
-            chooseLabel = "", onChoose = null
+            chooseLabel = "", onChoose = null, yourPick = plan.isYourPick(option)
+        )
+    }
+    // What the shopper changed with Use this, so the agent's note and reply aren't taken as current.
+    plan.changes.forEach { change ->
+        val now = change.now
+        Text(
+            "You changed the ${siteName(now.providerKey)} pick to ${shortName(now.offer.name)}, ${formatRupees(now.cost)}" +
+                (change.original?.let { " (was ${shortName(it.offer.name)}, ${formatRupees(it.cost)})" } ?: ""),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(top = 2.dp)
         )
     }
     if (plan.options.size > 1 && !plan.hasClearCheapest) Hint("Same price on more than one site.")
@@ -832,7 +844,7 @@ private fun ItemRows(
         }
         Hint("Not counted in the totals until you use one.")
     }
-    plan.note?.let { Hint(it) }
+    plan.note?.let { Hint(if (plan.changes.isEmpty()) it else "The agent's note, from before your change: $it") }
 }
 
 /** A product opened from a prices card: which card, which item, and whether it is a similar one. */
@@ -846,7 +858,9 @@ private fun OptionRow(
     siteName: String,
     onView: () -> Unit,
     chooseLabel: String = "",
-    onChoose: (() -> Unit)? = null
+    onChoose: (() -> Unit)? = null,
+    /** In use because the shopper chose it with Use this. */
+    yourPick: Boolean = false
 ) {
     Row(
         modifier = Modifier
@@ -869,9 +883,9 @@ private fun OptionRow(
         }
         Column(Modifier.weight(1f)) {
             Text(
-                if (isCheapest) "$siteName · Cheapest" else siteName,
+                listOfNotNull(siteName, "Your pick".takeIf { yourPick }, "Cheapest".takeIf { isCheapest }).joinToString(" · "),
                 style = MaterialTheme.typography.labelMedium,
-                color = if (isCheapest) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                color = if (isCheapest || yourPick) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
             )
             Text(
                 listOf(option.offer.name, option.amountText, if (option.moreThanWanted) "more than you asked for" else "")
