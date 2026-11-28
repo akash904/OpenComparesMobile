@@ -1,6 +1,7 @@
 package com.opencompares.android.chatgpt
 
 import android.content.Context
+import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -185,6 +186,17 @@ class ChatGptAccount private constructor(private val appContext: Context) {
     }
 
     /**
+     * Asks the plan's model [question] about photos ([jpegs], JPEG bytes). Returns the model's
+     * name and its reply, so a test can say which model looked.
+     */
+    suspend fun askAboutPhotos(instructions: String, question: String, jpegs: List<ByteArray>): Pair<String, String> {
+        val token = accessToken()
+        val model = chooseModel(token, refresh = false)
+        val input = JSONArray().put(photosMessage(question, jpegs))
+        return model to client.streamText(token, model, input, instructions)
+    }
+
+    /**
      * One step of a tool-using conversation: sends the whole [input] so far, with [tools], and
      * returns what the model said and did. The caller appends the returned items and any tool
      * results to [input] for the next step.
@@ -267,6 +279,23 @@ class ChatGptAccount private constructor(private val appContext: Context) {
     companion object {
         private const val SIGN_IN_TIMEOUT_MS = 10 * 60 * 1000L
         private const val REVOKE_ATTEMPTS = 3
+
+        /**
+         * A user message holding [text] and photos, each sent inline at low detail: a small
+         * crop is enough to tell a grip sole or a pack size, and costs the plan little.
+         */
+        fun photosMessage(text: String, jpegs: List<ByteArray>): JSONObject {
+            val content = JSONArray().put(JSONObject().put("type", "input_text").put("text", text))
+            jpegs.forEach { jpeg ->
+                content.put(
+                    JSONObject()
+                        .put("type", "input_image")
+                        .put("image_url", "data:image/jpeg;base64," + Base64.encodeToString(jpeg, Base64.NO_WRAP))
+                        .put("detail", "low")
+                )
+            }
+            return JSONObject().put("role", "user").put("content", content)
+        }
 
         @Volatile private var instance: ChatGptAccount? = null
 

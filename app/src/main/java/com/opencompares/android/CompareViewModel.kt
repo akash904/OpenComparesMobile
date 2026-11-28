@@ -195,7 +195,8 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
         chatGpt,
         priceReader,
         PageScripts(application),
-        debugLog = application.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        debugLog = application.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0,
+        debugDir = application.takeIf { it.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 }?.getExternalFilesDir(null)
     )
 
     // Site setup: login and delivery location on each marketplace

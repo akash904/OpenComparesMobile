@@ -43,7 +43,12 @@ class AgentLoop(
     private val tools: List<AgentTool>,
     /** One model turn: the conversation so far and the tool definitions, to what the model did. */
     private val turn: suspend (input: JSONArray, tools: JSONArray) -> ResponseTurn,
-    private val maxTurns: Int = MAX_TURNS
+    private val maxTurns: Int = MAX_TURNS,
+    /**
+     * Messages to add after a round of tool results, such as the photos a tool cropped: a
+     * tool's output can only be text, so photos follow as a message of their own.
+     */
+    private val afterTools: () -> List<JSONObject> = { emptyList() }
 ) {
     private val byName = tools.associateBy { it.name }
     private val definitions = JSONArray().apply { tools.forEach { put(it.definition()) } }
@@ -86,6 +91,7 @@ class AgentLoop(
                         .put("output", step.output)
                 )
             }
+            afterTools().forEach { input.put(it) }
         }
         return AgentResult("", steps, finished = false)
     }

@@ -12,6 +12,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import com.opencompares.android.chatgpt.ChatGptAccount
+import com.opencompares.android.web.PaneCapture
+import android.graphics.BitmapFactory
 import com.opencompares.android.agent.AgentLoop
 import com.opencompares.android.agent.AgentState
 import kotlinx.coroutines.CompletableDeferred
@@ -181,7 +183,9 @@ class ShoppingSession(
     private val chatGpt: ChatGptAccount,
     private val reader: PriceReader,
     private val scripts: PageScripts,
-    private val debugLog: Boolean
+    private val debugLog: Boolean,
+    /** Debug builds: where tests may leave a file to check by hand. Null in release builds. */
+    private val debugDir: java.io.File? = null
 ) {
     val entries = mutableStateListOf<ChatEntry>()
 
@@ -326,6 +330,10 @@ class ShoppingSession(
                     toolTest()
                     return@launch
                 }
+                if (debugLog && text == IMAGE_TEST) {
+                    imageTest(driver)
+                    return@launch
+                }
                 if (agentMode) {
                     runAgent(text, driver, auto)
                     return@launch
@@ -373,6 +381,91 @@ class ShoppingSession(
         } catch (e: SiwcApiException) {
             add { ChatEntry.FromAssistant(it, "$log\nFailed: ${e.code ?: e.httpStatus} ${e.message}", isError = true) }
         }
+    }
+
+    /**
+     * Debug builds: checks that the ChatGPT plan reads photos cropped from the panes. Crops the
+     * photo of a listing a pane shows, out of the pane's own picture, then asks the model about
+     * it twice: as a plain question, and the way the agent would get it, after a tool call. The
+     * questions don't name the product, so a right answer means the model saw the photo. Says in
+     * the chat what happened at each step.
+     */
+    private suspend fun imageTest(driver: PaneDriver) {
+        val log = StringBuilder("Image test:")
+        work = ShoppingWork.Acting("Testing photos…")
+        driver.showAllPanes()
+        var jpeg: ByteArray? = null
+        var listing: Offer? = null
+        for (key in driver.siteKeys) {
+            val view = driver.view(key) ?: continue
+            val offers = (reader.read(key, view) as? PaneReadResult.Read)?.page?.offers.orEmpty()
+                .filter { it.imageUrl != null }.take(3)
+            if (offers.isEmpty()) {
+                log.append("\n").append(driver.siteName(key)).append(": no listings with photos on screen")
+                continue
+            }
+            for (offer in offers) {
+                jpeg = PaneCapture.photo(view, scripts, offer.imageUrl!!) ?: continue
+                listing = offer
+                break
+            }
+            val bytes = jpeg
+            if (bytes == null) {
+                log.append("\n").append(driver.siteName(key)).append(": the photos weren't found on the page")
+                continue
+            }
+            val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                .also { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, it) }
+            log.append("\n").append(driver.siteName(key)).append(": cropped the photo of ")
+                .append(shortName(listing!!.name)).append(", ").append(size.outWidth).append("×").append(size.outHeight)
+                .append(", ").append(bytes.size / 1024).append(" KB")
+            // Debug builds only, to check the crop by eye; overwritten by the next test.
+            debugDir?.let { dir -> runCatching { java.io.File(dir, "imagetest.jpg").writeBytes(bytes) } }
+            break
+        }
+        val photo = jpeg
+        if (photo == null) {
+            add { ChatEntry.FromAssistant(it, "$log\nNo photo to send. Search for something first.", isError = true) }
+            return
+        }
+        try {
+            val (model, answer) = chatGpt.askAboutPhotos(
+                "You look at product photos from shopping sites and answer plainly.",
+                "What product is in this photo? Name the brand and pack size if you can read them. One sentence.",
+                listOf(photo)
+            )
+            log.append("\nPlain question (").append(model).append("): ").append(answer.trim())
+        } catch (e: SiwcApiException) {
+            log.append("\nPlain question failed: ").append(e.code ?: e.httpStatus).append(" ").append(e.message)
+        }
+        // The agent's way: a tool crops the photo, which follows the tool's result as a message.
+        var pending = emptyList<JSONObject>()
+        val tool = AgentTool("look_at", "Shows you the product photo to look at.", ShoppingAgent.noParams) { _ ->
+            pending = listOf(ChatGptAccount.photosMessage("The photo from look_at:", listOf(photo)))
+            "The photo follows in the next message."
+        }
+        val loop = AgentLoop(
+            listOf(tool),
+            turn = { input, tools -> chatGpt.turn("You are testing photos. Use look_at, then answer in one short sentence.", input, tools) },
+            maxTurns = 4,
+            afterTools = { pending.also { pending = emptyList() } }
+        )
+        try {
+            val input = JSONArray().put(
+                JSONObject().put("role", "user").put("content", "Is the product in the photo in a bag, a box, a bottle, a jar or a tin? And what colour is its pack?")
+            )
+            val result = loop.run(input)
+            log.append("\nThrough a tool: ").append(
+                when {
+                    result.steps.none { it.tool == "look_at" } -> "didn't call look_at. " + result.text.trim()
+                    result.finished -> result.text.trim()
+                    else -> "no answer in 4 turns"
+                }
+            )
+        } catch (e: SiwcApiException) {
+            log.append("\nThrough a tool failed: ").append(e.code ?: e.httpStatus).append(" ").append(e.message)
+        }
+        add { ChatEntry.FromAssistant(it, log.toString()) }
     }
 
     /**
@@ -1865,6 +1958,7 @@ class ShoppingSession(
         private const val OLD_OUTPUT_CHARS = 600
         /** A debug-build chat message that checks tool calls through ChatGPT plan usage. */
         private const val TOOL_TEST = "/tooltest"
+        private const val IMAGE_TEST = "/imagetest"
         const val NOW_ONLY_PROBLEM = "Only Amazon Now delivers it here, into its own cart, so it wasn't added. Turn on the Amazon Now site to compare it there."
         /** Reads of a cart page's units after its bill, looking for two that agree. */
         private const val UNIT_READS = 4
