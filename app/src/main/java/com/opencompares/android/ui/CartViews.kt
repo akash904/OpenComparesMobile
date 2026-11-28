@@ -231,7 +231,14 @@ fun CartQuestionDialog(
                             ) {
                                 Checkbox(checked = key in takeOut, onCheckedChange = { if (it) takeOut.add(key) else takeOut.remove(key) })
                                 Column(Modifier.weight(1f)) {
-                                    Text(line.name + if (units > 1) " × $units" else "", style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        line.name + when {
+                                            units < line.count -> " ($units of ${line.count})"
+                                            units > 1 -> " × $units"
+                                            else -> ""
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
                                     Hint(if (line.appUnits == 0) "You added this" else if (line.shopperUnits == 0) "The app added this" else "Part added by you")
                                 }
                             }

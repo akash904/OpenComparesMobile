@@ -1488,7 +1488,7 @@ class ShoppingSession(
         auto: Boolean = false
     ): FillOutcome = coroutineScope {
         // Each site works in its own pane, so all of them fill at the same time.
-        val show = progressShower(driver, "Filling carts")
+        val show = progressShower(driver, if (siteKeys.isEmpty()) "Changing carts" else "Filling carts")
         val carts = java.util.Collections.synchronizedList(mutableListOf<SiteCart>())
         val takenOut = java.util.Collections.synchronizedList(mutableListOf<String>())
         try {

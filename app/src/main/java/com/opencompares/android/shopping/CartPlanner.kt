@@ -120,8 +120,9 @@ object LookalikePrompts {
 Each numbered pair is an item on a shopping list and a product already in the shopper's cart on a
 grocery or shopping site. Say for each whether that product already is that item, so buying the item
 too would buy the same thing twice. Another brand or pack size of the same kind of product counts
-(Tata Sampann toor dal is "toor dal"; a 12-pack of eggs is "eggs"). A different product that only
-shares a word does not (milk biscuits are not "milk"; a dal masala is not "dal").
+(Tata Sampann toor dal is "toor dal"; a 12-pack of eggs is "eggs"), unless the list item names a brand
+the cart's product isn't, or it has a must or a ruled-out that the cart's product breaks. A different
+product that only shares a word does not (milk biscuits are not "milk"; a dal masala is not "dal").
 Reply with JSON only: {"same": [the numbers of the pairs that are the same item]}.
 """
 
@@ -131,6 +132,8 @@ Reply with JSON only: {"same": [the numbers of the pairs that are the same item]
                 JSONObject()
                     .put("pair", i + 1)
                     .put("list_item", c.item.name + (c.item.want?.let { " ($it)" } ?: ""))
+                    .put("must", JSONArray(c.item.needs))
+                    .put("ruled_out", JSONArray(c.item.avoid))
                     .put("in_cart", c.line.name + (c.line.size?.let { " ($it)" } ?: ""))
             )
         }
