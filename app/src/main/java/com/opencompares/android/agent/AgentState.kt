@@ -34,6 +34,9 @@ object AgentState {
     private fun item(item: WantedItem): JSONObject = JSONObject()
         .put("item", item.name)
         .put("amount", item.amountText.ifEmpty { JSONObject.NULL })
+        .put("needs", JSONArray(item.needs))
+        .put("avoid", JSONArray(item.avoid))
+        .put("open", JSONArray(item.open))
 
     /** The prices card in use: each item's pick per site, and each site's total before charges. */
     private fun prices(result: BasketResult, list: List<WantedItem>, siteName: (String) -> String): JSONObject = JSONObject()
@@ -52,12 +55,17 @@ object AgentState {
                                         .put("product", o.offer.name)
                                         .put("packs", o.packs)
                                         .put("cost", rupees(o.cost))
+                                        .put("checked", o.checked?.name?.lowercase() ?: JSONObject.NULL)
+                                        .put("unconfirmed", o.unconfirmed ?: JSONObject.NULL)
                                 )
                             }
                         })
                 )
             }
         })
+        .put("recommended", result.recommended?.let { r ->
+            JSONObject().put("site", r.providerKey?.let(siteName) ?: "split the order").put("reason", r.reason)
+        } ?: JSONObject.NULL)
         .put("site_totals", JSONArray().apply {
             result.sites.filter { it.found.isNotEmpty() }.forEach { s ->
                 put(

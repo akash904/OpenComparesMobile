@@ -124,8 +124,14 @@ data class ItemOption(
     /** The packs add up to half as much again as wanted or more, like 2 kg for 1 kg. */
     val moreThanWanted: Boolean = false,
     /** Why the shopping agent picked it, in a few words; null when nobody said. */
-    val reason: String? = null
+    val reason: String? = null,
+    /** Where the agent confirmed it fits: in the listing, on its product page, or in its photo. */
+    val checked: Checked? = null,
+    /** What the shopper asked for that the agent couldn't confirm for this one, in words. */
+    val unconfirmed: String? = null
 ) {
+    enum class Checked { Listing, Page, Photo }
+
     val cost: Double get() = offer.price * packs
 
     /** "2 × 500 ml", or just the pack size for one pack. */
@@ -204,7 +210,18 @@ data class SiteTotal(val providerKey: String, val found: List<ItemOption>, val m
  * Item prices per site for the whole list, before delivery, handling and other charges.
  * Those come from each site's cart in a later step.
  */
-class BasketResult(val items: List<ItemPlan>, siteKeys: List<String>) {
+/**
+ * The site the shopping agent suggests ordering from, and why: the one decision both the prices
+ * card and the agent's reply show. [providerKey] is null when it suggests splitting the order.
+ */
+data class Recommendation(val providerKey: String?, val reason: String)
+
+class BasketResult(
+    val items: List<ItemPlan>,
+    siteKeys: List<String>,
+    /** The agent's suggestion; null for prices found without the agent. */
+    val recommended: Recommendation? = null
+) {
 
     /**
      * Sites with everything first (cheapest first), then the ones with the most items.
@@ -248,8 +265,15 @@ class BasketResult(val items: List<ItemPlan>, siteKeys: List<String>) {
             similar = plan.similar.filter { it != option },
             changes = if (original == option) others else others + PickChange(original, option)
         )
-        return BasketResult(items.mapIndexed { i, p -> if (i == index) updated else p }, (sites.map { it.providerKey } + option.providerKey).distinct())
+        return BasketResult(items.mapIndexed { i, p -> if (i == index) updated else p }, (sites.map { it.providerKey } + option.providerKey).distinct(), recommended)
     }
+
+    /** These prices with only [keys]' picks, for asking to fill just those sites' carts. */
+    fun onlySites(keys: Set<String>): BasketResult = BasketResult(
+        items.map { plan -> plan.copy(options = plan.options.filter { it.providerKey in keys }) },
+        sites.map { it.providerKey }.filter { it in keys },
+        recommended
+    )
 
     companion object {
         fun from(searches: List<ItemSearch>, matches: Matches, siteKeys: List<String>): BasketResult {

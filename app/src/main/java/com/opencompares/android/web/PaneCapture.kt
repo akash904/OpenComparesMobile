@@ -28,8 +28,8 @@ object PaneCapture {
     /** Time for the pane to draw the page after it scrolled to the photo. */
     private const val SETTLE_MS = 400L
 
-    /** Where the page shows a photo, in CSS pixels of a viewport [vw] wide. */
-    data class Spot(val x: Double, val y: Double, val w: Double, val h: Double, val vw: Double)
+    /** Where the page shows a photo, in CSS pixels of a viewport [vw] wide; [complete] once it has loaded. */
+    data class Spot(val x: Double, val y: Double, val w: Double, val h: Double, val vw: Double, val complete: Boolean = true)
 
     /** Finds the photo at [src] on [view]'s page and brings it into view; null if it isn't there. */
     suspend fun locate(view: WebView, scripts: PageScripts, src: String): Spot? {
@@ -37,15 +37,29 @@ object PaneCapture {
         val raw = runPageScript(view, js) ?: return null
         val json = runCatching { JSONObject(raw) }.getOrNull() ?: return null
         if (!json.optBoolean("found")) return null
-        return Spot(json.optDouble("x"), json.optDouble("y"), json.optDouble("w"), json.optDouble("h"), json.optDouble("vw"))
+        return Spot(
+            json.optDouble("x"), json.optDouble("y"), json.optDouble("w"), json.optDouble("h"), json.optDouble("vw"),
+            json.optBoolean("complete", true)
+        )
     }
 
-    /** The photo at [src] on [view]'s page as a JPEG of at most [MAX_SIDE] pixels; null if it isn't there. */
+    /**
+     * The photo at [src] on [view]'s page as a JPEG of at most [MAX_SIDE] pixels; null if it isn't
+     * there. A photo that loads only once scrolled into view gets a moment to arrive.
+     */
     suspend fun photo(view: WebView, scripts: PageScripts, src: String): ByteArray? {
-        val spot = locate(view, scripts, src) ?: return null
+        var spot = locate(view, scripts, src) ?: return null
+        repeat(LOAD_WAITS) {
+            if (spot.complete) return@repeat
+            delay(LOAD_WAIT_MS)
+            spot = locate(view, scripts, src) ?: return null
+        }
         delay(SETTLE_MS)
         return crop(view, spot)
     }
+
+    private const val LOAD_WAITS = 4
+    private const val LOAD_WAIT_MS = 700L
 
     /** Draws [view] and cuts out [spot]. */
     suspend fun crop(view: WebView, spot: Spot): ByteArray? = withContext(Dispatchers.Main) {

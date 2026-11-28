@@ -60,9 +60,9 @@ class ShoppingAgentTest {
         val item = chosen.single()
         assertEquals(7, item.item.id)
         assertEquals("5 kg", item.item.want)
-        assertEquals(listOf(a, c), item.picks.map { it.first.id })
+        assertEquals(listOf(a, c), item.picks.map { it.listing.id })
 
-        val result = ShoppingAgent.result(chosen, listOf("flipkart", "amazon", "zepto")) { it.replaceFirstChar(Char::uppercase) }
+        val result = ShoppingAgent.result(chosen, listOf("flipkart", "amazon", "zepto"))
         val plan = result.items.single()
         // Cheapest first: Flipkart's 5 kg at ₹399, then Amazon's 10 kg at ₹506.
         assertEquals(listOf("flipkart", "amazon"), plan.options.map { it.providerKey })
@@ -88,9 +88,9 @@ class ShoppingAgentTest {
                "note":""}]}"""
         )
         val (chosen, _) = ShoppingAgent.parseResults(args, book, emptyList(), 1)
-        assertEquals(listOf(sameSite, other, extra1), chosen.single().alternatives.map { it.first.id })
+        assertEquals(listOf(sameSite, other, extra1), chosen.single().alternatives.map { it.listing.id })
 
-        val plan = ShoppingAgent.result(chosen, listOf("flipkart", "amazon")) { it }.items.single()
+        val plan = ShoppingAgent.result(chosen, listOf("flipkart", "amazon")).items.single()
         // Only the pick counts: the shortlist stays out of totals and carts until chosen.
         assertEquals(listOf("flipkart"), plan.options.map { it.providerKey })
         assertEquals(listOf("flipkart", "amazon", "amazon"), plan.alternatives.map { it.providerKey })
@@ -109,7 +109,7 @@ class ShoppingAgentTest {
                "alternatives":[{"id":"$cheaper","reason":"cheaper"}],"note":""}]}"""
         )
         val (chosen, _) = ShoppingAgent.parseResults(args, book, emptyList(), 1)
-        val result = ShoppingAgent.result(chosen, listOf("flipkart", "amazon")) { it }
+        val result = ShoppingAgent.result(chosen, listOf("flipkart", "amazon"))
         val plan = result.items.single()
         assertEquals(399.0, result.sites.first { it.providerKey == "flipkart" }.subtotal, 0.0)
 
@@ -141,5 +141,44 @@ class ShoppingAgentTest {
         assertEquals(4, next)
         assertNull(chosen.single().item.want)
         assertNull(chosen.single().note)
+    }
+
+    @Test
+    fun theListKeepsWhatTheShopperSaidAndOnlyThat() {
+        val current = listOf(
+            com.opencompares.android.shopping.WantedItem("Gulab jamun", "gulab jamun", "1 kg", 1, id = 1),
+            com.opencompares.android.shopping.WantedItem("Anti-skid socks", "anti skid socks", null, 1, id = 2)
+        )
+        // "anti slip baby socks" refines the socks: same item kept by name, a new one by a new name.
+        val args = JSONObject(
+            """{"items":[
+                {"name":"Gulab jamun","search":"gulab jamun","want":"1 kg","count":1,"needs":[],"avoid":[],"open":[]},
+                {"name":"Anti-slip baby socks","search":"anti slip baby socks","want":null,"count":1,
+                 "needs":["for a baby","anti-slip","anti-slip"],"avoid":[],"open":["baby's age"]}]}"""
+        )
+        val (list, next) = ShoppingAgent.parseList(args, current, 3)
+        assertEquals(listOf(1, 3), list.map { it.id })
+        assertEquals(4, next)
+        val socks = list[1]
+        assertEquals(listOf("for a baby", "anti-slip"), socks.needs)
+        assertEquals(listOf("baby's age"), socks.open)
+
+        // show_results keeps what update_list said about an item, so the card is for the list as it is.
+        val book = ListingBook()
+        val id = book.idFor("blinkit", offer("Supersox Anti-Skid Baby Socks", 249.0, "3 pcs"), "anti slip baby socks")
+        val shown = JSONObject(
+            """{"items":[{"name":"anti-slip baby socks","search":"anti slip baby socks","want":null,"count":1,
+               "picks":[{"id":"$id","reason":"grip dots","checked":"photo","unconfirmed":"age range"}],"note":""}],
+               "recommend":{"site":"Blinkit","reason":"grip confirmed in the photo"}}"""
+        )
+        val (chosen, _) = ShoppingAgent.parseResults(shown, book, list, next)
+        assertEquals(socks.copy(name = "anti-slip baby socks"), chosen.single().item)
+        val recommended = ShoppingAgent.parseRecommendation(shown, chosen) { if (it.equals("blinkit", true)) "blinkit" else null }
+        assertEquals("blinkit", recommended!!.providerKey)
+        val option = ShoppingAgent.result(chosen, listOf("blinkit"), recommended).items.single().options.single()
+        assertEquals(com.opencompares.android.shopping.ItemOption.Checked.Photo, option.checked)
+        assertEquals("age range", option.unconfirmed)
+        // A recommendation of a site with no picks is dropped.
+        assertNull(ShoppingAgent.parseRecommendation(JSONObject("""{"recommend":{"site":"Zepto","reason":"x"}}"""), chosen) { "zepto" })
     }
 }

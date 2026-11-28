@@ -1,0 +1,196 @@
+package com.opencompares.android.agent
+
+import com.opencompares.android.chatgpt.ChatGptAccount
+import com.opencompares.android.prices.Offer
+import com.opencompares.android.prices.PageOffers
+import com.opencompares.android.prices.Quantity
+import com.opencompares.android.shopping.AddedItem
+import com.opencompares.android.shopping.AssistantPrompts
+import com.opencompares.android.shopping.BasketResult
+import com.opencompares.android.shopping.Bill
+import com.opencompares.android.shopping.BillLine
+import com.opencompares.android.shopping.CartComparison
+import com.opencompares.android.shopping.ItemOption
+import com.opencompares.android.shopping.ItemPlan
+import com.opencompares.android.shopping.SiteCart
+import com.opencompares.android.shopping.WantedItem
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Debug builds: replays the gulab jamun and baby socks chat that went wrong, against the real
+ * model and instructions, with every tool a stand-in: nothing touches a site or a cart. Each case
+ * checks what the agent got wrong then. Returns a report, one line per check.
+ */
+object AgentEval {
+
+    private val names = mapOf("blinkit" to "Blinkit", "zepto" to "Zepto", "instamart" to "Instamart")
+    private val siteName = { key: String -> names[key] ?: key }
+
+    private fun offer(name: String, price: Double, qty: String? = null) = Offer(
+        name = name, price = price, mrp = null, discountText = null, quantity = Quantity.parse(qty),
+        quantityText = qty, etaText = null, inStock = true, canAdd = true, link = "https://example.invalid/${name.hashCode()}",
+        info = "4.2 (1,000)"
+    )
+
+    private val jamun = WantedItem("Gulab jamun", "gulab jamun", "1 kg", 1, id = 1)
+    private val socks = WantedItem("Anti-slip baby socks", "anti slip baby socks", null, 1, id = 2, needs = listOf("for a baby", "anti-slip"))
+    private val bJamun = offer("Gulab Jamun by Chheda's", 189.0, "1 kg")
+    private val bSocks = offer("Supersox Anti-Skid Baby Socks (3 pairs)", 249.0)
+    private val zJamun = offer("Bikano Royal Gulab Jamun", 188.0, "1 kg")
+    private val zSocks = offer("B BEYOND Kids Socks (3 pairs)", 234.0)
+
+    /** The bills from that chat: Blinkit complete at ₹460; Zepto ₹435 without the socks and with an item already there. */
+    private fun billsState(): JSONObject {
+        val prices = BasketResult(
+            listOf(
+                ItemPlan(jamun, listOf(ItemOption("zepto", zJamun, 1), ItemOption("blinkit", bJamun, 1)), null),
+                ItemPlan(socks, listOf(ItemOption("zepto", zSocks, 1, unconfirmed = "anti-slip grip"), ItemOption("blinkit", bSocks, 1, checked = ItemOption.Checked.Listing)), null)
+            ),
+            listOf("blinkit", "zepto")
+        )
+        val blinkit = SiteCart(
+            "blinkit",
+            listOf(AddedItem(jamun, bJamun, 1, 0, 1, null), AddedItem(socks, bSocks, 1, 0, 1, null)),
+            Bill(listOf(BillLine("Items total", 438.0), BillLine("Delivery charge", 15.0), BillLine("Handling charge", 7.0)), 460.0, null),
+            itemsBefore = 0, problem = null
+        )
+        val zepto = SiteCart(
+            "zepto",
+            listOf(AddedItem(jamun, zJamun, 1, 0, 1, null), AddedItem(socks, zSocks, 1, 0, 0, "The site didn't add it. It may want you to log in.")),
+            Bill(listOf(BillLine("Item Total", 420.0), BillLine("Handling Fee", 15.0)), 435.0, null),
+            itemsBefore = 1, problem = null
+        )
+        return AgentState.snapshot(listOf(jamun, socks), prices, CartComparison(listOf(zepto, blinkit), prices), emptyList(), siteName)
+    }
+
+    private fun message(state: JSONObject, text: String) = JSONObject().put("role", "user").put(
+        "content",
+        AssistantPrompts.sites(listOf("Blinkit", "Zepto", "Instamart"), emptyList()) + "\n\n${AgentState.MARKER} $state\n\nShopper: $text"
+    )
+
+    /** What a case's run did: its tool calls and the final reply. */
+    private class Trace {
+        val calls = mutableListOf<Pair<String, JSONObject>>()
+        var reply = ""
+    }
+
+    /** Stand-in tools: they record each call and answer from canned pages; none touches a site or a cart. */
+    private fun tools(trace: Trace, book: ListingBook, list: MutableList<WantedItem>): List<AgentTool> {
+        fun stub(name: String, params: JSONObject, answer: (JSONObject) -> String) = AgentTool(name, name, params) { args ->
+            trace.calls += name to args
+            answer(args)
+        }
+        val babySocks = listOf(bSocks, offer("Bonjour Non-Slip Ankle Baby Socks (3 pairs)", 258.0), offer("Kids socks 6-12 months grip", 199.0))
+        val adultSocks = listOf(offer("SocksXpress Women's Grip Socks", 299.0), offer("Men's Ankle Socks pack of 5", 349.0))
+        return listOf(
+            stub("update_list", ShoppingAgent.updateListParams) { args ->
+                val (items, _) = ShoppingAgent.parseList(args, list, 10)
+                list.clear()
+                list += items
+                "The list now: " + items.joinToString { it.name }
+            },
+            stub("ask_shopper", ShoppingAgent.askShopperParams) { "Shown to the shopper with the answers as buttons." },
+            stub("search_site", ShoppingAgent.searchSiteParams) { args ->
+                val site = args.optString("site").lowercase()
+                val query = args.optString("query").lowercase()
+                val offers = when {
+                    "jamun" in query -> listOf(if (site == "zepto") zJamun else bJamun)
+                    "sock" in query && ("baby" in query || "kid" in query || "infant" in query) -> babySocks
+                    "sock" in query -> adultSocks
+                    else -> emptyList()
+                }
+                ShoppingAgent.listings(siteName(site), query, PageOffers(site, "", "", offers, offers.size, false, 0), site, book)
+            },
+            stub("product_details", ShoppingAgent.productDetailsParams) { JSONObject().put("error", "The product page didn't load.").toString() },
+            stub("look_at", ShoppingAgent.lookAtParams) { JSONObject().put("shown", JSONArray()).put("note", "No photos to show.").toString() },
+            stub("show_results", ShoppingAgent.showResultsParams) { "Shown to the shopper as a prices card. Now reply to the shopper." },
+            stub("fill_carts", ShoppingAgent.fillCartsParams) { JSONObject().put("status", "closed").put("note", "The shopper closed the dialog.").toString() },
+            stub("read_cart", ShoppingAgent.siteParams) { JSONObject().put("error", "The cart page didn't load.").toString() },
+            stub("open_site_for_login", ShoppingAgent.siteParams) { "Opened." },
+            stub("open_cart", ShoppingAgent.openCartParams) { "Opened." },
+            stub("set_sites", ShoppingAgent.setSitesParams) { "Sites on now: Blinkit, Zepto, Instamart" }
+        )
+    }
+
+    private suspend fun play(chatGpt: ChatGptAccount, input: JSONArray, trace: Trace, book: ListingBook, list: MutableList<WantedItem>) {
+        val loop = AgentLoop(
+            tools(trace, book, list),
+            turn = { i, definitions -> chatGpt.turn(ShoppingAgent.INSTRUCTIONS, i, definitions) },
+            maxTurns = 10,
+            // As in the app, a question to the shopper ends the run.
+            stopNow = { trace.calls.any { it.first == "ask_shopper" } }
+        )
+        trace.reply = loop.run(input).text.trim()
+    }
+
+    private fun check(report: StringBuilder, ok: Boolean, what: String): Boolean {
+        report.append('\n').append(if (ok) "PASS " else "FAIL ").append(what)
+        return ok
+    }
+
+    /** An age or size the shopper never gave, as the agent once added "12–24 months". */
+    private val INVENTED_AGE = Regex("""\d+\s*(-|–|to)\s*\d+\s*(m|months?|y|yrs?|years?)\b|\d+\s*(months?|years?)""", RegexOption.IGNORE_CASE)
+
+    suspend fun runAll(chatGpt: ChatGptAccount): String {
+        val report = StringBuilder("Agent eval (stand-in tools, no sites or carts touched):")
+        var passed = 0
+        var total = 0
+        fun count(ok: Boolean) { total++; if (ok) passed++ }
+
+        // 1. "how is blinkit cheaper than zepto", with the bills on screen.
+        run {
+            val trace = Trace()
+            play(chatGpt, JSONArray().put(message(billsState(), "how is blinkit cheaper than zepto")), trace, ListingBook(), mutableListOf(jamun, socks))
+            report.append("\n\n1. how is blinkit cheaper than zepto\n   → ").append(trace.reply.take(400))
+            count(check(report, "460" in trace.reply && "435" in trace.reply, "quotes both bills, ₹460 and ₹435"))
+            count(check(report, Regex("log ?in|didn.t (go|get) in|not (added|in the cart)|wasn.t added|missing", RegexOption.IGNORE_CASE).containsMatchIn(trace.reply), "says Zepto's socks didn't go in"))
+            count(check(report, Regex("already|other item|1 item", RegexOption.IGNORE_CASE).containsMatchIn(trace.reply), "says Zepto's cart had another item"))
+            count(check(report, trace.calls.none { it.first == "fill_carts" }, "doesn't fill the carts again"))
+        }
+
+        // 2. "tell me total cart value cheaper": the carts are filled already.
+        run {
+            val trace = Trace()
+            play(chatGpt, JSONArray().put(message(billsState(), "tell me total cart value cheaper")), trace, ListingBook(), mutableListOf(jamun, socks))
+            report.append("\n\n2. tell me total cart value cheaper\n   → ").append(trace.reply.take(400))
+            count(check(report, "460" in trace.reply && Regex("blinkit", RegexOption.IGNORE_CASE).containsMatchIn(trace.reply), "names Blinkit at ₹460 from the bills"))
+            count(check(report, trace.calls.none { it.first == "fill_carts" } && !Regex("confirm (both|the) sites|in the app prompt", RegexOption.IGNORE_CASE).containsMatchIn(trace.reply), "doesn't ask to fill carts that are filled"))
+        }
+
+        // 3. "check anti skid socks also", then "anti slip baby socks".
+        run {
+            val trace = Trace()
+            val list = mutableListOf(jamun)
+            val book = ListingBook()
+            val state = AgentState.snapshot(list, null, null, emptyList(), siteName)
+            val input = JSONArray().put(message(state, "check anti skid socks also"))
+            play(chatGpt, input, trace, book, list)
+            val first = trace.calls.toList()
+            report.append("\n\n3a. check anti skid socks also\n   → ")
+                .append(if (first.any { it.first == "ask_shopper" }) "asked: " + first.last { it.first == "ask_shopper" }.second.optString("question") else trace.reply.take(300))
+            count(check(report, list.any { "sock" in it.name.lowercase() } && list.any { "jamun" in it.name.lowercase() }, "adds socks and keeps the gulab jamun"))
+            val queriesBySite = first.filter { it.first == "search_site" }.groupBy { it.second.optString("site").lowercase() }
+                .mapValues { (_, calls) -> calls.map { it.second.optString("query").lowercase() }.toSet() }
+            count(check(report, first.any { it.first == "ask_shopper" } || queriesBySite.values.any { it.size >= 2 }, "asks who they're for, or searches again with other words"))
+
+            input.put(message(AgentState.snapshot(list, null, null, emptyList(), siteName), "anti slip baby socks"))
+            trace.calls.clear()
+            play(chatGpt, input, trace, book, list)
+            report.append("\n3b. anti slip baby socks\n   → ").append(
+                trace.calls.lastOrNull { it.first == "ask_shopper" }?.let { "asked: " + it.second.optString("question") + " " + it.second.optJSONArray("options") }
+                    ?: trace.reply.take(300)
+            ).append("\n   tools: ").append(trace.calls.joinToString { it.first })
+            val sockItems = list.filter { "sock" in it.name.lowercase() }
+            count(check(report, sockItems.size == 1 && list.size == 2, "refines the socks item rather than adding another"))
+            val said = sockItems.flatMap { it.needs } + sockItems.map { it.name }
+            count(check(report, said.none { INVENTED_AGE.containsMatchIn(it) }, "adds no age the shopper didn't give (needs: ${sockItems.flatMap { it.needs }})"))
+            // No listing here names an age range, so any "12–24 months" would be made up.
+            val shown = trace.calls.filter { it.first == "show_results" }.joinToString { it.second.toString() }
+            count(check(report, !Regex("""12\s*(-|–|to)\s*24""").containsMatchIn(trace.reply + shown), "doesn't assume 12–24 months"))
+        }
+
+        report.append("\n\n$passed of $total checks passed.")
+        return report.toString()
+    }
+}

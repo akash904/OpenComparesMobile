@@ -15,6 +15,7 @@ import com.opencompares.android.chatgpt.ChatGptAccount
 import com.opencompares.android.web.PaneCapture
 import android.graphics.BitmapFactory
 import com.opencompares.android.agent.AgentLoop
+import com.opencompares.android.agent.AgentEval
 import com.opencompares.android.agent.AgentState
 import kotlinx.coroutines.CompletableDeferred
 import com.opencompares.android.agent.AgentTool
@@ -243,6 +244,17 @@ class ShoppingSession(
     }
 
     /**
+     * A site the agent asked the shopper to log in to or set the address on; the screen opens it
+     * full screen, as Set up does, and calls [setupRequestShown].
+     */
+    var setupRequest by mutableStateOf<String?>(null)
+        private set
+
+    fun setupRequestShown() {
+        setupRequest = null
+    }
+
+    /**
      * True: messages go to the shopping agent, which searches, reads and chooses with tools.
      * False: the earlier one-reply chat, then a search and a match.
      */
@@ -332,6 +344,13 @@ class ShoppingSession(
                 }
                 if (debugLog && text == IMAGE_TEST) {
                     imageTest(driver)
+                    return@launch
+                }
+                if (debugLog && text == EVAL_TEST) {
+                    work = ShoppingWork.Acting("Replaying the socks chat…")
+                    val report = AgentEval.runAll(chatGpt)
+                    if (debugLog) Log.d(TAG, report)
+                    add { ChatEntry.FromAssistant(it, report) }
                     return@launch
                 }
                 if (agentMode) {
@@ -486,31 +505,67 @@ class ShoppingSession(
             "${AgentState.MARKER} $state$SHOPPER_SAYS$text"
         agentInput.put(JSONObject().put("role", "user").put("content", content))
         shownCard = null
-        var shown: BasketResult? = null
-        var filledInRun = false
-        val walls = HashSet<String>()
+        val run = AgentRun()
         val tools = listOf(
+            AgentTool(
+                "update_list",
+                "Sets the shopping list as it is now, with what the shopper said about each item. Shown to them as their list.",
+                ShoppingAgent.updateListParams
+            ) { args -> agentUpdateList(args) },
+            AgentTool(
+                "ask_shopper",
+                "Asks the shopper one short question, with likely answers as buttons. Ends your turn; their answer is the next message.",
+                ShoppingAgent.askShopperParams
+            ) { args ->
+                val question = args.optString("question").trim().take(300)
+                if (question.isEmpty()) return@AgentTool JSONObject().put("error", "Give the question.").toString()
+                run.question = question to stringsOf(args.optJSONArray("options")).map { it.take(MAX_SUGGESTION_CHARS) }.take(QuickReplies.MAX)
+                "Shown to the shopper with the answers as buttons."
+            },
             AgentTool(
                 "search_site", "Searches one site that is on and returns its listings, each with an id.",
                 ShoppingAgent.searchSiteParams
-            ) { args -> agentSearch(driver, args, walls) },
+            ) { args -> agentSearch(driver, args, run) },
             AgentTool(
                 "product_details",
                 "Opens a listing's product page and reads its title, rating, number of ratings, highlights, description and specifications.",
                 ShoppingAgent.productDetailsParams
             ) { args -> agentDetails(driver, args) },
             AgentTool(
+                "look_at",
+                "Shows you the product photos of listings, cropped from what the site shows, to answer a question that the text " +
+                    "doesn't settle. The photos come in the next message.",
+                ShoppingAgent.lookAtParams
+            ) { args -> agentLookAt(driver, args, run) },
+            AgentTool(
                 "show_results",
-                "Shows the shopper the chosen listings for the whole list as the app's prices card. Call it once the choice is made.",
+                "Shows the shopper the chosen listings for the whole list as the app's prices card, with your recommendation. " +
+                    "Call it once the choice is made.",
                 ShoppingAgent.showResultsParams
-            ) { args -> agentShow(driver, args, walls).let { (result, summary) -> shown = result; summary } },
+            ) { args -> agentShow(driver, args, run) },
             AgentTool(
                 "fill_carts",
                 "Asks the shopper which sites' carts to fill with the prices card in use, and waits for them. The app then " +
                     "adds the items, reads each site's real bill with all charges, and returns the bills. The shopper may " +
                     "close the dialog instead.",
-                ShoppingAgent.noParams
-            ) { _ -> agentFillCarts(driver, auto) { filledInRun = true } },
+                ShoppingAgent.fillCartsParams
+            ) { args -> agentFillCarts(driver, auto, stringsOf(args.optJSONArray("sites"))) { run.filled = true } },
+            AgentTool(
+                "read_cart",
+                "Reads a site's cart as it is now: how many items and its bill with all charges. Adds nothing.",
+                ShoppingAgent.siteParams
+            ) { args -> agentReadCart(driver, args) },
+            AgentTool(
+                "open_site_for_login",
+                "Opens a site full screen for the shopper to log in or set the delivery address there.",
+                ShoppingAgent.siteParams
+            ) { args ->
+                val key = siteKey(driver, driver.siteKeys, args.optString("site"))
+                    ?: return@AgentTool JSONObject().put("error", "No site that is on is called ${args.optString("site")}.").toString()
+                setupRequest = key
+                forgetSite(key)
+                "Opened ${driver.siteName(key)} for the shopper. Its saved results are forgotten, so search it again after they come back."
+            },
             AgentTool("open_cart", "Opens a site's cart, where the shopper orders themselves.", ShoppingAgent.openCartParams) { args ->
                 openCart(driver, args.optString("site").ifEmpty { null })
                 "Opened."
@@ -527,21 +582,27 @@ class ShoppingSession(
         var turns = 0
         var listings = 0
         var pages = 0
-        val loop = AgentLoop(tools, turn = { input, definitions ->
-            work = ShoppingWork.Acting(
-                when {
-                    turns++ == 0 -> "Working out what you want…"
-                    "show_results" in lastBatch -> "Writing a reply…"
-                    "product_details" in lastBatch -> "Comparing what $pages product page${if (pages == 1) "" else "s"} say…"
-                    "search_site" in lastBatch -> "Going through $listings listings…"
-                    else -> "Deciding the next step…"
+        val loop = AgentLoop(
+            tools,
+            turn = { input, definitions ->
+                work = ShoppingWork.Acting(
+                    when {
+                        turns++ == 0 -> "Working out what you want…"
+                        "show_results" in lastBatch -> "Writing a reply…"
+                        "look_at" in lastBatch -> "Looking at the photos…"
+                        "product_details" in lastBatch -> "Comparing what $pages product page${if (pages == 1) "" else "s"} say…"
+                        "search_site" in lastBatch -> "Going through $listings listings…"
+                        else -> "Deciding the next step…"
+                    }
+                )
+                lastBatch.clear()
+                chatGpt.turn(ShoppingAgent.INSTRUCTIONS, input, definitions).also {
+                    if (debugLog) Log.d(TAG, "agent turn: ${it.items.joinToString { i -> i.optString("type") + ":" + i.optString("name") + i.optString("arguments").take(2000) }}")
                 }
-            )
-            lastBatch.clear()
-            chatGpt.turn(ShoppingAgent.INSTRUCTIONS, input, definitions).also {
-                if (debugLog) Log.d(TAG, "agent turn: ${it.items.joinToString { i -> i.optString("type") + ":" + i.optString("name") + i.optString("arguments").take(2000) }}")
-            }
-        })
+            },
+            afterTools = { run.photos.also { run.photos = emptyList() } },
+            stopNow = { run.question != null }
+        )
         val result = loop.run(agentInput) { step ->
             if (step.output.isEmpty()) {
                 work = ShoppingWork.Acting(stepText(driver, step))
@@ -554,14 +615,147 @@ class ShoppingSession(
             }
         }
         val reply = result.text.trim()
+        val asked = run.question
         when {
+            // The question is the reply, with its answers as buttons.
+            asked != null -> {
+                if (reply.isNotEmpty()) add { ChatEntry.FromAssistant(it, reply) }
+                add { ChatEntry.FromAssistant(it, asked.first, suggestions = asked.second) }
+            }
             reply.isNotEmpty() -> add { ChatEntry.FromAssistant(it, reply) }
             !result.finished -> add { ChatEntry.FromAssistant(it, "I stopped after many steps without an answer. Try asking more simply.", isError = true) }
         }
         // The agent saw everything up to here; auto mode's bills below reach it with the next message.
         agentSeen = entries.last().id
-        val picked = shown
-        if (auto != null && picked != null && !filledInRun) autoFill(driver, auto, picked)
+        val picked = run.shown
+        if (auto != null && picked != null && !run.filled) autoFill(driver, auto, picked)
+    }
+
+    /** What one agent run has done so far, for its tools. */
+    private class AgentRun {
+        /** The prices card it showed, if any. */
+        var shown: BasketResult? = null
+        /** True once it filled carts itself. */
+        var filled = false
+        /** Sites that showed a login page or asked for an address. */
+        val walls = HashSet<String>()
+        /** The words each site was searched with in this run. */
+        val queries = HashMap<String, MutableSet<String>>()
+        /** True once it was told which sites it searched only once. */
+        var nudged = false
+        /** Photos to send after the current round of tool results. */
+        var photos = emptyList<JSONObject>()
+        /** Photos cropped in this run, against [MAX_PHOTOS_PER_RUN]. */
+        var photoCount = 0
+        /** The question it asked the shopper, and the answers to offer; ends the run. */
+        var question: Pair<String, List<String>>? = null
+    }
+
+    /** update_list: the list as the agent now has it, shown as the list card with what changed. */
+    private fun agentUpdateList(args: JSONObject): String {
+        val (items, next) = ShoppingAgent.parseList(args, list, nextItemId)
+        nextItemId = next
+        val diff = ListDiff.between(list, items)
+        if (!diff.isEmpty || list.isEmpty()) add { ChatEntry.ListCard(it, items, diff.takeIf { list.isNotEmpty() }) }
+        list = items
+        return "The list now: " + items.joinToString { it.name + (it.amountText.takeIf { a -> a.isNotEmpty() }?.let { a -> " ($a)" } ?: "") } +
+            ". Prices shown earlier are for the old list until you call show_results."
+    }
+
+    /**
+     * look_at: crops each listing's photo out of its site's pane, from the page the pane shows,
+     * else the search the listing came from, else its product page. The photos follow the tool
+     * results as one message; they are dropped from the conversation before the next message.
+     */
+    private suspend fun agentLookAt(driver: PaneDriver, args: JSONObject, run: AgentRun): String {
+        val ids = stringsOf(args.optJSONArray("ids")).distinct()
+        if (ids.isEmpty()) return JSONObject().put("error", "Give the listing ids to look at.").toString()
+        driver.showAllPanes()
+        val shown = JSONArray()
+        val missing = JSONArray()
+        val jpegs = mutableListOf<ByteArray>()
+        val labels = mutableListOf<String>()
+        for (id in ids.take(MAX_PHOTOS_PER_LOOK)) {
+            val listing = book[id]
+            when {
+                listing == null -> missing.put("$id: no listing has that id")
+                run.photoCount >= MAX_PHOTOS_PER_RUN -> missing.put("$id: no more photos in this message")
+                listing.offer.imageUrl == null -> missing.put("$id: its listing has no photo")
+                else -> {
+                    val photo = lockOf(listing.site).withLock {
+                        siteActivity[listing.site] = SiteActivity("Looking at ${shortName(listing.offer.name, 30)}", SiteActivity.State.Working)
+                        photoOf(driver, listing).also { siteActivity[listing.site] = SiteActivity("Looked", SiteActivity.State.Done) }
+                    }
+                    if (photo == null) {
+                        missing.put("${listing.id}: the photo couldn't be found on ${driver.siteName(listing.site)}")
+                    } else {
+                        run.photoCount++
+                        jpegs += photo
+                        labels += "Photo ${jpegs.size}: ${listing.id}, ${driver.siteName(listing.site)}, ${shortName(listing.offer.name, 60)}"
+                        shown.put(listing.id)
+                    }
+                }
+            }
+        }
+        if (jpegs.isNotEmpty()) {
+            val question = args.optString("question").trim()
+            run.photos = run.photos + ChatGptAccount.photosMessage(
+                "Photos for look_at" + (if (question.isEmpty()) "" else " ($question)") + ":\n" + labels.joinToString("\n"),
+                jpegs
+            )
+        }
+        return JSONObject()
+            .put("shown", shown)
+            .put("not_shown", missing)
+            .put("note", if (jpegs.isEmpty()) "No photos to show." else "The photos follow in the next message, in the order of shown.")
+            .toString()
+    }
+
+    /** A listing's photo, cropped from its site's pane: from the page shown, its search, or its product page. */
+    private suspend fun photoOf(driver: PaneDriver, listing: com.opencompares.android.agent.Listing): ByteArray? {
+        val src = listing.offer.imageUrl ?: return null
+        driver.view(listing.site)?.let { view -> PaneCapture.photo(view, scripts, src)?.let { return it } }
+        val pages = listOfNotNull(driver.searchUrl(listing.site, listing.query), listing.offer.link)
+        for (url in pages) {
+            openAndWait(driver, listing.site, url)
+            delay(READ_INTERVAL_MS)
+            val view = driver.view(listing.site) ?: return null
+            PaneCapture.photo(view, scripts, src)?.let { return it }
+        }
+        return null
+    }
+
+    /** Opens [url] in [site]'s pane and waits for the page to load, up to the usual time. */
+    private suspend fun openAndWait(driver: PaneDriver, site: String, url: String) {
+        val loadsBefore = driver.loads(site)
+        driver.navigate(site, url)
+        withTimeoutOrNull(PAGE_LOAD_TIMEOUT_MS) { snapshotFlow { driver.loads(site) }.first { it > loadsBefore } }
+    }
+
+    /** read_cart: a site's cart as it is now, with its bill. Adds nothing. */
+    private suspend fun agentReadCart(driver: PaneDriver, args: JSONObject): String {
+        val name = args.optString("site")
+        val key = siteKey(driver, driver.siteKeys, name)
+            ?: return JSONObject().put("error", "No site that is on is called $name.").toString()
+        if (driver.cartUrl(key) == null) return JSONObject().put("error", "The app doesn't know ${driver.siteName(key)}'s cart page.").toString()
+        driver.showAllPanes()
+        val read = lockOf(key).withLock {
+            siteActivity[key] = SiteActivity("Reading the cart", SiteActivity.State.Working)
+            readBill(driver, key, lastAdded(key)).also { siteActivity[key] = SiteActivity("Read the cart", SiteActivity.State.Done) }
+        }
+        val out = JSONObject().put("site", driver.siteName(key))
+        val bill = read?.bill
+        when {
+            read == null -> out.put("error", "The cart page didn't load or its bill couldn't be read.")
+            read.empty -> out.put("empty", true)
+            bill != null -> out.put("empty", false)
+                .put("items_in_cart", runCatching { driver.cartCount(key) }.getOrNull() ?: JSONObject.NULL)
+                .put("to_pay", bill.toPay)
+                .put("items_total", bill.itemTotal ?: JSONObject.NULL)
+                .put("charges", JSONArray().apply { bill.charges.forEach { put(JSONObject().put("label", it.label).put("amount", it.amount)) } })
+                .put("free_delivery_above", bill.freeDeliveryAbove ?: JSONObject.NULL)
+        }
+        return out.toString()
     }
 
     /**
@@ -584,6 +778,12 @@ class ShoppingSession(
             (listings?.let { "$it listings" } ?: runCatching { JSONObject(step.output).optString("status") }.getOrNull().orEmpty().ifEmpty { "nothing found" })
         "product_details" -> book[step.args.optString("id")]?.let { "Read ${shortName(it.offer.name)} on ${driver.siteName(it.site)}" }
         "show_results" -> "Showed the choices"
+        "update_list" -> "Updated your list"
+        "ask_shopper" -> "Asked you"
+        "look_at" -> runCatching { JSONObject(step.output).optJSONArray("shown")?.length() }.getOrNull()
+            ?.let { n -> if (n == 0) "No photos found" else "Looked at $n photo${if (n == 1) "" else "s"}" }
+        "read_cart" -> "Read ${step.args.optString("site")}'s cart"
+        "open_site_for_login" -> "Opened ${step.args.optString("site")} for you"
         "fill_carts" -> if (runCatching { JSONObject(step.output).optString("status") }.getOrNull() == "filled") "Filled the carts and read the bills" else "No carts filled"
         "open_cart" -> "Opened a cart"
         "set_sites" -> "Changed the sites"
@@ -617,6 +817,9 @@ class ShoppingSession(
         "product_details" -> book[step.args.optString("id")]?.let { "Reading ${shortName(it.offer.name)} on ${driver.siteName(it.site)}…" } ?: "Reading a product page…"
         "show_results" -> "Showing the choices…"
         "fill_carts" -> "Waiting for you to choose the carts…"
+        "look_at" -> "Looking at product photos…"
+        "read_cart" -> "Reading ${step.args.optString("site")}'s cart…"
+        "update_list" -> "Updating your list…"
         else -> "Working…"
     }
 
@@ -626,12 +829,14 @@ class ShoppingSession(
     private fun lockOf(site: String): Mutex = paneLocks.getOrPut(site) { Mutex() }
 
     /** search_site: the site's listings for the query, from the cache when fresh. */
-    private suspend fun agentSearch(driver: PaneDriver, args: JSONObject, walls: MutableSet<String>): String {
+    private suspend fun agentSearch(driver: PaneDriver, args: JSONObject, run: AgentRun): String {
+        val walls = run.walls
         val name = args.optString("site")
         val query = args.optString("query").trim()
         val key = siteKey(driver, driver.siteKeys, name)
             ?: return JSONObject().put("error", "$name isn't on. Sites on: ${driver.siteKeys.joinToString { driver.siteName(it) }}").toString()
         if (query.isEmpty()) return JSONObject().put("error", "Give the words to search for.").toString()
+        run.queries.getOrPut(key) { mutableSetOf() } += query.lowercase()
         val cached = pageCache[cacheKey(key, query)]?.takeIf { System.currentTimeMillis() - it.atMillis < CACHE_MS }?.page
         val page = cached ?: lockOf(key).withLock {
             siteActivity[key] = SiteActivity("Searching for $query", SiteActivity.State.Working)
@@ -717,23 +922,37 @@ class ShoppingSession(
         }
     }
 
-    /** show_results: the agent's picks as the prices card; returns what was shown, and a summary for the agent. */
-    private fun agentShow(driver: PaneDriver, args: JSONObject, walls: Set<String>): Pair<BasketResult, String> {
+    /**
+     * show_results: the agent's picks and recommendation as the prices card; returns a summary for
+     * the agent. When an item has no pick on a site it searched with one phrasing only, the agent
+     * is told once, so "not found" isn't said after a single search.
+     */
+    private fun agentShow(driver: PaneDriver, args: JSONObject, run: AgentRun): String {
         val (chosen, next) = ShoppingAgent.parseResults(args, book, list, nextItemId)
         nextItemId = next
-        val result = ShoppingAgent.result(chosen, driver.siteKeys, driver::siteName)
+        val recommended = ShoppingAgent.parseRecommendation(args, chosen) { siteKey(driver, driver.siteKeys, it) }
+        val result = ShoppingAgent.result(chosen, driver.siteKeys, recommended)
         list = chosen.map { it.item }
         lastResult = result
+        run.shown = result
         hasResults = true
         // A second call in the same run changes the card it showed, rather than adding another.
         shownCard?.let { old -> entries.removeAll { it.id == old } }
         shownCard = nextId
-        add { ChatEntry.ResultCard(it, result, walls.map(driver::siteName), emptyList()) }
+        add { ChatEntry.ResultCard(it, result, run.walls.map(driver::siteName), emptyList()) }
         val missing = chosen.filter { it.picks.isEmpty() }.map { it.item.name }
-        val summary = "Shown to the shopper as a prices card: ${chosen.size} item${if (chosen.size == 1) "" else "s"}" +
+        val searchedOnce = driver.siteKeys.filter { key ->
+            key !in run.walls && (run.queries[key]?.size ?: 0) == 1 && chosen.any { c -> c.picks.none { it.listing.site == key } }
+        }
+        val nudge = if (searchedOnce.isNotEmpty() && !run.nudged) {
+            run.nudged = true
+            " Some items have no pick on ${searchedOnce.joinToString { driver.siteName(it) }}, which you searched with one phrasing only. " +
+                "Search there again with other words before saying they don't have it, and call show_results again if you find it."
+        } else ""
+        return "Shown to the shopper as a prices card: ${chosen.size} item${if (chosen.size == 1) "" else "s"}" +
             (if (missing.isEmpty()) "" else ", nothing picked for ${missing.joinToString()}") +
-            ". Now reply to the shopper. Call show_results again only if the choice changes."
-        return result to summary
+            (if (recommended == null) ", with no recommendation" else "") +
+            "." + nudge + " Otherwise reply to the shopper. Call show_results again only if the choice changes."
     }
 
     /**
@@ -741,14 +960,20 @@ class ShoppingSession(
      * and waits for the answer; then fills them, reads the bills and returns them. In auto mode
      * the shopper already said yes: every site with any of the items is filled without asking.
      */
-    private suspend fun agentFillCarts(driver: PaneDriver, auto: AutoRun?, onFilled: () -> Unit): String {
+    private suspend fun agentFillCarts(driver: PaneDriver, auto: AutoRun?, siteNames: List<String>, onFilled: () -> Unit): String {
         val result = lastResult ?: return JSONObject().put("error", "Nothing is shown yet: call show_results first.").toString()
-        if (auto != null) {
+        // Only the sites asked for, as when trying one again after the shopper logged in there.
+        val only = siteNames.mapNotNull { siteKey(driver, driver.siteKeys, it) }.toSet()
+        if (siteNames.isNotEmpty() && only.isEmpty()) {
+            return JSONObject().put("error", "None of ${siteNames.joinToString()} is on.").toString()
+        }
+        val before = lastComparison
+        if (auto != null && only.isEmpty()) {
             autoFill(driver, auto, result)
         } else {
             val waiting = CompletableDeferred<FillChoice?>()
             pendingFill = waiting
-            fillRequest = result
+            fillRequest = if (only.isEmpty()) result else result.onlySites(only)
             val choice = try {
                 withTimeoutOrNull(FILL_WAIT_MS) { waiting.await() }
             } finally {
@@ -766,6 +991,12 @@ class ShoppingSession(
             driver.showAllPanes()
             if (choice.emptyFirst) clearCarts(driver, choice.sites, "Emptied the carts first:") { planned(result, it) }
             fill(driver, result, choice.sites)
+            // Filling some sites again keeps the other sites' bills for the same prices.
+            val now = lastComparison
+            if (before != null && now != null && now !== before && before.result === result) {
+                val refilled = now.carts.map { it.providerKey }.toSet()
+                lastComparison = CartComparison(before.carts.filter { it.providerKey !in refilled } + now.carts, result)
+            }
         }
         onFilled()
         val carts = lastComparison ?: return JSONObject().put("status", "failed").put("note", "No bill could be read.").toString()
@@ -803,12 +1034,23 @@ class ShoppingSession(
                     if (output.length > OLD_OUTPUT_CHARS) item.put("output", output.take(OLD_OUTPUT_CHARS) + " … (cut short; its ids still work)")
                 }
                 else -> if (item.optString("role") == "user") {
-                    (item.opt("content") as? String)?.let { item.put("content", withoutOldState(it)) }
+                    when (val content = item.opt("content")) {
+                        is String -> item.put("content", withoutOldState(content))
+                        // Photos from look_at: only their labels stay; what the agent saw is in its replies.
+                        is JSONArray -> item.put("content", photoLabels(content))
+                    }
                 }
             }
             kept.put(item)
         }
         agentInput = kept
+    }
+
+    /** A message's text parts, with a note where its photos were. */
+    private fun photoLabels(content: JSONArray): String {
+        val texts = (0 until content.length()).mapNotNull { content.optJSONObject(it) }
+            .filter { it.optString("type") == "input_text" }.map { it.optString("text") }
+        return texts.joinToString("\n") + "\n(The photos were shown here and aren't kept; look again with look_at if needed.)"
     }
 
     /** A shopper's message with its app state replaced by a short note. */
@@ -1047,6 +1289,7 @@ class ShoppingSession(
         lastComparison = null
         fillRequest = null
         openCartRequest = null
+        setupRequest = null
         nextItemId = 1
         owned = emptyList()
         book.clear()
@@ -1944,6 +2187,11 @@ class ShoppingSession(
         private const val FILL_WAIT_MS = 10 * 60_000L
         /** An app message the agent hears of is cut to this. */
         private const val EVENT_CHARS = 400
+        /** Photos one look_at shows at most, and one message's run in all: each costs plan usage. */
+        private const val MAX_PHOTOS_PER_LOOK = 6
+        private const val MAX_PHOTOS_PER_RUN = 12
+        /** A quick-reply button's label at most. */
+        private const val MAX_SUGGESTION_CHARS = 40
         private const val PAGE_LOAD_TIMEOUT_MS = 15_000L
         /** Time for a site turned on from the chat to get its pane. */
         private const val PANE_WAIT_MS = 5_000L
@@ -1959,6 +2207,7 @@ class ShoppingSession(
         /** A debug-build chat message that checks tool calls through ChatGPT plan usage. */
         private const val TOOL_TEST = "/tooltest"
         private const val IMAGE_TEST = "/imagetest"
+        private const val EVAL_TEST = "/evaltest"
         const val NOW_ONLY_PROBLEM = "Only Amazon Now delivers it here, into its own cart, so it wasn't added. Turn on the Amazon Now site to compare it there."
         /** Reads of a cart page's units after its bill, looking for two that agree. */
         private const val UNIT_READS = 4

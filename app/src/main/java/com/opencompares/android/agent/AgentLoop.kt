@@ -48,7 +48,9 @@ class AgentLoop(
      * Messages to add after a round of tool results, such as the photos a tool cropped: a
      * tool's output can only be text, so photos follow as a message of their own.
      */
-    private val afterTools: () -> List<JSONObject> = { emptyList() }
+    private val afterTools: () -> List<JSONObject> = { emptyList() },
+    /** True when a tool's result ends the run, such as a question put to the shopper. */
+    private val stopNow: () -> Boolean = { false }
 ) {
     private val byName = tools.associateBy { it.name }
     private val definitions = JSONArray().apply { tools.forEach { put(it.definition()) } }
@@ -92,6 +94,7 @@ class AgentLoop(
                 )
             }
             afterTools().forEach { input.put(it) }
+            if (stopNow()) return AgentResult("", steps, finished = true)
         }
         return AgentResult("", steps, finished = false)
     }

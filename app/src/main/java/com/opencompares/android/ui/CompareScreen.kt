@@ -464,6 +464,13 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
             }
 
             // Drawn over the panes, which stay laid out so a shopping run can search in them.
+            val setUpSite: (String) -> Unit = { key ->
+                setupSite = key
+                showChat = false
+                // Sites show the login and address on their home page, not on search or cart pages.
+                viewModel.goHome(key)
+                viewModel.openFullscreen(key)
+            }
             if (showChat) {
                 val sitesCard: @Composable () -> Unit = {
                     SitesCard(
@@ -485,13 +492,7 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                             requestLocation()
                         },
                         onUseTypedPlace = viewModel::useTypedPlace,
-                        onSetUp = { key ->
-                            setupSite = key
-                            showChat = false
-                            // Sites show the login and address on their home page, not on search or cart pages.
-                            viewModel.goHome(key)
-                            viewModel.openFullscreen(key)
-                        },
+                        onSetUp = setUpSite,
                         onSkipLogin = viewModel::skipLogin,
                         onSkipLocation = viewModel::skipLocation,
                         onManagePlatforms = { showSettings = true },
@@ -530,6 +531,7 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                     fillEmptyFirst = viewModel.fillEmptyFirst,
                     compact = watching,
                     onShowChat = { watchClosed = true },
+                    onSetUpSite = setUpSite,
                     onWatch = if (paneWork && !watching) {
                         {
                             watchClosed = false

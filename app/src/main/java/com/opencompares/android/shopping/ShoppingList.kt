@@ -13,7 +13,13 @@ data class WantedItem(
     val want: String?,
     val count: Int,
     /** Stays the same while the item is changed or replaced, so the app can tell edits from additions. */
-    val id: Int = 0
+    val id: Int = 0,
+    /** What the shopper said it must be or have ("for a baby", "anti-slip"): only what they said. */
+    val needs: List<String> = emptyList(),
+    /** What they ruled out ("not mini", "no sugar added"). */
+    val avoid: List<String> = emptyList(),
+    /** What they haven't said that changes which product is right ("baby's age"). */
+    val open: List<String> = emptyList()
 ) {
     /** The total amount wanted, when [want] is a size the app understands. */
     val wantedTotal: Quantity?

@@ -124,6 +124,8 @@ fun ShoppingChat(
     onShowChat: () -> Unit = {},
     /** Goes back to watching the sites while the app works in them; null when there is nothing to watch. */
     onWatch: (() -> Unit)? = null,
+    /** Opens a site full screen for the shopper to log in or set the address, as Set up does. */
+    onSetUpSite: (String) -> Unit = {},
     modifier: Modifier = Modifier,
     /** Shown under the greeting: the shopper's sites and delivery location. */
     sitesCard: @Composable () -> Unit = {}
@@ -178,6 +180,13 @@ fun ShoppingChat(
         session.openCartRequest?.let { key ->
             session.openCartRequestShown()
             onOpenCart(key)
+        }
+    }
+    // The agent asked the shopper to log in or set the address on a site: open it, as Set up does.
+    LaunchedEffect(session.setupRequest) {
+        session.setupRequest?.let { key ->
+            session.setupRequestShown()
+            onSetUpSite(key)
         }
     }
     // The assistant was asked to fill the carts: ask which sites, as the button does.
@@ -739,7 +748,25 @@ private fun ResultCard(
 @Composable
 private fun Summary(result: BasketResult, siteName: (String) -> String) {
     val single = result.bestSingleSite
-    if (single != null) {
+    // The agent's suggestion leads, the same one its reply makes; the cheapest site follows when
+    // it is another one, so the shopper sees why they differ.
+    val recommended = result.recommended
+    if (recommended != null) {
+        val site = recommended.providerKey?.let { key -> result.sites.firstOrNull { it.providerKey == key } }
+        Text(
+            if (site != null) "Suggested: ${siteName(site.providerKey)}, ${formatRupees(site.subtotal)}" else "Suggested: split the order",
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.primary
+        )
+        if (recommended.reason.isNotEmpty()) Text(recommended.reason, style = MaterialTheme.typography.bodySmall)
+        if (single != null && single.providerKey != recommended.providerKey) {
+            Text(
+                "Cheapest for everything: ${siteName(single.providerKey)}, ${formatRupees(single.subtotal)}",
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+    } else if (single != null) {
         val everything = if (result.unavailable.isEmpty()) "Everything" else "Everything that was found"
         Text(
             "$everything on ${siteName(single.providerKey)}: ${formatRupees(single.subtotal)}",
@@ -906,9 +933,17 @@ private fun OptionRow(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            // Why the shopping agent picked it.
+            // Why the shopping agent picked it, where it checked, and what it couldn't confirm.
             option.reason?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
+            when (option.checked) {
+                ItemOption.Checked.Photo -> "Checked in its photo"
+                ItemOption.Checked.Page -> "Checked on its product page"
+                else -> null
+            }?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            option.unconfirmed?.let {
+                Text("Not confirmed: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
         }
         Spacer(Modifier.width(8.dp))

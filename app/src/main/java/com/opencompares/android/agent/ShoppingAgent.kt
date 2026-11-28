@@ -6,6 +6,7 @@ import com.opencompares.android.prices.formatRupees
 import com.opencompares.android.shopping.BasketResult
 import com.opencompares.android.shopping.ItemOption
 import com.opencompares.android.shopping.ItemPlan
+import com.opencompares.android.shopping.Recommendation
 import com.opencompares.android.shopping.WantedItem
 import com.opencompares.android.shopping.packsFor
 import org.json.JSONArray
@@ -50,15 +51,30 @@ object ShoppingAgent {
     val INSTRUCTIONS = """
         You are the shopping agent inside Open Compares, an Android app for shoppers in India. The app has the
         shopper's shopping sites open in its own panes, logged in with their accounts. You use tools to search those
-        sites, read listings and product pages, and show the shopper the best choices. The shopper orders on the site
-        themselves; you never order or pay.
+        sites, read listings, product pages and product photos, and show the shopper the best choices. The shopper
+        orders on the site themselves; you never order or pay.
 
-        How to work:
-        - Work out what the shopper wants, item by item, including anything they ruled out. Read their words exactly:
-          "not mini or broken mogra" rules out Mini Mogra and broken-grain rice only; plain Mogra, Mahak Mogra and
-          full-grain basmati all stay in. Don't rule out more than they did.
+        What the shopper wants:
+        - Keep the list with update_list whenever the shopper adds, drops or changes an item, or says more about
+          one, before you search. For each item give its name, search words and amount, and:
+          needs: only what the shopper said it must be or have, or what plainly follows from their words ("baby
+          socks" means for a baby). Never add an age, size, brand, colour, flavour or material they didn't give.
+          avoid: what they ruled out. Read their words exactly: "not mini or broken mogra" rules out Mini Mogra and
+          broken-grain rice only; plain Mogra, Mahak Mogra and full-grain basmati all stay in.
+          open: details they haven't given that change which product is right (a baby's age for socks, the phone
+          model for a cover).
+        - A follow-up that says more about an item ("anti slip baby socks" after "anti skid socks") changes that
+          item; it is not a new one.
+        - When an open detail would change what to search for or which product fits, and you can't show good
+          choices that cover it, ask with ask_shopper: one short question and 2 to 4 likely answers; your turn then
+          ends. Otherwise search, show choices that cover it, and say what to check. Ask too when a request could
+          mean very different things ("christmas stuff").
+
+        Searching and judging:
         - Search each site that is on with search_site, using a few words a shopper would type ("basmati rice",
-          "thermos flask jug"). If the listings miss what was asked, search again with other words.
+          "thermos flask jug"). If the listings miss what was asked, search again with other words (another phrasing,
+          the category, without a brand) before deciding a site doesn't have it. Never call an item not found on a
+          site after a single search there.
         - Read every listing returned, not just the first few, and judge each against what was asked: kind of
           product, brand, variant, size or capacity, shape, material, and anything ruled out. Use each listing's
           info (ratings, number of reviews, badges, delivery) as well. On Amazon.in, a listing delivered "within N
@@ -67,25 +83,36 @@ object ShoppingAgent {
           shopper asks which is best, open the likeliest few with product_details and read them: at most about 6
           product pages per item. After searching a site again with other words, read the likeliest of those new
           listings too before judging that site.
-        - Then call show_results with the whole list: for each item, the best listing on each site (one per site at
+        - When what matters shows in a product's photo rather than its text (grip dots on a sole, a jar or a tin,
+          what is in a pack, a colour, the age printed on a pack), use look_at on the likeliest listings, up to 6 at a
+          time, with the question to answer. The photos come in the next message. Say only what you can see.
+
+        Showing results:
+        - Call show_results with the whole list: for each item, the best listing on each site (one per site at
           most) with a short reason. When a site has the right kind of product but you couldn't confirm a detail
-          the shopper asked for (a grip sole, a shape, a material), still pick its closest one and say in the reason
-          what isn't confirmed, so they can compare; leave a site out only when nothing there is the kind of product
-          asked for, or it plainly breaks what they ruled out; then alternatives, other listings that also fit well,
-          each with a reason (a bigger pack, a cheaper brand, better rated): up to 2 from each site, 4 in all, best
-          first. Give every site that has more of the right kind of product at least one, rather than filling the
-          list from one site; as with picks, one whose key detail you couldn't confirm may go in, saying so in its
-          reason. An alternative may be on the same site as a pick. Then a note on how they compare. Never list a
-          listing that plainly doesn't fit or breaks what they ruled out.
-        - After show_results, reply in 2 to 4 short sentences: what you picked and why, the close alternatives, and
-          anything to check. Plain text, no markdown. Refer to products by name, not by id.
-        - Prices and facts come only from tool results. Never invent listings, ids or prices.
-        - If a request could mean very different things ("christmas stuff"), ask one short question instead.
-        - Each message starts with "App state now": the list, the prices card in use (item prices before charges)
-          and, once carts were filled, each site's real bill as its cart page showed it. It is what the shopper sees
-          now. Answer questions about totals, fees, which site is cheaper and what is in the carts from it, using
-          its numbers; don't add prices up yourself when it has the total. "Happened in the app since your last
-          reply" says what the shopper did with buttons meanwhile, such as filling or emptying carts.
+          the shopper asked for, still pick its closest one, so they can compare; leave a site out only when
+          nothing there is the kind of product asked for, or it plainly breaks what they ruled out. Then
+          alternatives, other listings that also fit well, each with a reason (a bigger pack, a cheaper brand,
+          better rated): up to 2 from each site, 4 in all, best first. Give every site that has more of the right
+          kind of product at least one, rather than filling the list from one site. Then a note on how they
+          compare. Never list a listing that plainly doesn't fit or breaks what they ruled out.
+        - For every pick and alternative say where you confirmed it fits: "listing" (its name or info), "page"
+          (its product page) or "photo" (look_at); and in unconfirmed, what the shopper needs that you couldn't
+          confirm for it, or "" when nothing is left to check.
+        - recommend is the one site to order from, or "" to split the order, with the reason in a few words.
+          Prefer the cheapest site whose picks have everything confirmed; when a cheaper site has unconfirmed
+          picks, say so in the reason.
+        - After show_results, reply in 2 to 4 short sentences that recommend the same site as recommend: what you
+          picked and why, the close alternatives, and anything to check. Plain text, no markdown. Refer to products
+          by name, not by id.
+        - Prices and facts come only from tool results and the app state. Never invent listings, ids or prices.
+
+        Carts and bills:
+        - Each message starts with "App state now": the list, the prices card in use (item prices before charges,
+          with what is unconfirmed and the recommendation) and, once carts were filled, each site's real bill as its
+          cart page showed it. It is what the shopper sees now. Answer questions about totals, fees, which site is
+          cheaper and what is in the carts from it, using its numbers; don't add prices up yourself when it has the
+          total. "Happened in the app since your last reply" says what the shopper did with buttons meanwhile.
         - Only bills marked comparable compare. When a bill that looks cheaper isn't comparable, say why, from
           why_not_comparable and the lines (an item didn't go in and what the site said; other items were already
           in that cart), and what would fix it: logging in on that site, emptying that cart first, then filling
@@ -93,10 +120,15 @@ object ShoppingAgent {
         - When carts.for_current_list is true the carts are filled for this list already: don't ask to fill them
           again unless the list or the picks changed since, or the shopper asks.
         - Use fill_carts when they ask to add to cart, fill carts, or see real totals or delivery fees. The app asks
-          the shopper which sites and waits for them, then returns each site's bill; answer from those bills. Use
-          open_cart when they want to order or see a cart, and set_sites when they ask to use, add or drop sites.
+          the shopper which sites and waits for them, then returns each site's bill; answer from those bills. Give
+          sites to fill only those, as when trying one site again after the shopper logged in there.
+        - read_cart reads a site's cart as it is now, with its bill, without adding anything: use it when asked
+          what is in a cart, or when a bill may have changed since it was read.
+        - When a site needs the shopper (a login page, an address, "may want you to log in"), use
+          open_site_for_login; the app opens that site for them. Tell them to come back to the chat when done.
+        - Use open_cart when they want to order or see a cart, and set_sites when they ask to use, add or drop sites.
         - For questions about products already shown (which is best, is it jug shaped), answer from what you read,
-          opening product pages if needed. Call show_results again only if the choice changes.
+          opening product pages or photos if needed. Call show_results again only if the choice changes.
     """.trimIndent()
 
     private fun schema(vararg props: Pair<String, JSONObject>, required: List<String> = props.map { it.first }) =
@@ -118,10 +150,44 @@ object ShoppingAgent {
 
     val productDetailsParams = schema("id" to string("A listing id from search_site, like L12"))
 
+    private fun choice(description: String, vararg values: String) =
+        JSONObject().put("type", "string").put("enum", JSONArray(values.toList())).put("description", description)
+
+    val updateListParams: JSONObject = run {
+        val item = schema(
+            "name" to string("What the shopper wants, in a few words, with brand only if they named or chose one"),
+            "search" to string("Words to search the sites with"),
+            "want" to JSONObject().put("type", JSONArray().put("string").put("null")).put("description", "Size of one unit, like 1 kg or 500 ml, or null"),
+            "count" to JSONObject().put("type", "integer").put("description", "How many of those units, usually 1"),
+            "needs" to strings("What the shopper said it must be or have, in their words; never an age, size, brand or colour they didn't give"),
+            "avoid" to strings("What the shopper ruled out"),
+            "open" to strings("Details they haven't given that change which product is right")
+        )
+        schema("items" to JSONObject().put("type", "array").put("items", item).put("description", "The whole list as it is now"))
+    }
+
+    val askShopperParams = schema(
+        "question" to string("One short question"),
+        "options" to strings("2 to 4 likely answers, each a few words")
+    )
+
+    val lookAtParams = schema(
+        "ids" to strings("Listing ids to look at, like L12; up to 6"),
+        "question" to string("What to find out from the photos")
+    )
+
+    val siteParams = schema("site" to string("The site's name"))
+
+    val fillCartsParams = schema(
+        "sites" to strings("Only these sites' carts, by name; empty for every site with picks")
+    )
+
     val showResultsParams: JSONObject = run {
         val pick = schema(
             "id" to string("The listing id"),
-            "reason" to string("Why this one, in a few words")
+            "reason" to string("Why this one, in a few words"),
+            "checked" to choice("Where you confirmed it fits", "listing", "page", "photo"),
+            "unconfirmed" to string("What the shopper needs that you couldn't confirm for it; empty when nothing is left to check")
         )
         val item = schema(
             "name" to string("What the shopper wants, in a few words, with brand only if they named or chose one"),
@@ -133,7 +199,13 @@ object ShoppingAgent {
                 .put("description", "Other listings that also fit well, best first: up to 2 from each site and 4 in all, every site with good ones included; not the picks"),
             "note" to string("How the picks compare, or what to check; may be empty")
         )
-        schema("items" to JSONObject().put("type", "array").put("items", item))
+        schema(
+            "items" to JSONObject().put("type", "array").put("items", item),
+            "recommend" to schema(
+                "site" to string("The one site to order from, by name, or empty to split the order"),
+                "reason" to string("Why, in a few words, naming a cheaper site with unconfirmed picks if there is one")
+            )
+        )
     }
 
     val openCartParams = schema("site" to string("The site's name"))
@@ -174,21 +246,68 @@ object ShoppingAgent {
         listOfNotNull(o.info, "out of stock".takeIf { !o.inStock }).joinToString(" · ").ifEmpty { "-" }
     ).joinToString(" | ")
 
+    /** A listing the agent chose, why, where it confirmed it fits, and what it couldn't confirm. */
+    data class Pick(
+        val listing: Listing,
+        val reason: String,
+        val checked: ItemOption.Checked? = null,
+        val unconfirmed: String? = null
+    )
+
     /** One item of show_results: what is wanted, its picks by site, other good choices, and the note to show. */
     data class Chosen(
         val item: WantedItem,
-        val picks: List<Pair<Listing, String>>,
+        val picks: List<Pick>,
         val note: String?,
-        val alternatives: List<Pair<Listing, String>> = emptyList()
+        val alternatives: List<Pick> = emptyList()
     )
 
     /** Alternatives shown per item at most, and from any one site. */
     const val MAX_ALTERNATIVES = 4
     const val MAX_ALTERNATIVES_PER_SITE = 2
 
+    private fun pick(p: JSONObject, book: ListingBook): Pick? {
+        val listing = book[p.optString("id")] ?: return null
+        val checked = when (p.optString("checked")) {
+            "listing" -> ItemOption.Checked.Listing
+            "page" -> ItemOption.Checked.Page
+            "photo" -> ItemOption.Checked.Photo
+            else -> null
+        }
+        return Pick(listing, p.optString("reason").trim().take(120), checked, p.optString("unconfirmed").trim().take(120).ifEmpty { null })
+    }
+
+    private fun texts(array: JSONArray?, max: Int = 6): List<String> =
+        (0 until (array?.length() ?: 0)).mapNotNull { array!!.optString(it).trim().take(60).ifEmpty { null } }.distinct().take(max)
+
     /**
-     * Reads show_results. Unknown ids are dropped, as is a second pick on the same site; items
-     * get ids from [nextId] on, or keep the id of the same item on the [current] list.
+     * Reads update_list: the whole list as it is now. An item keeps the id of the item with the
+     * same name on the [current] list; the others get ids from [nextId] on.
+     */
+    fun parseList(args: JSONObject, current: List<WantedItem>, nextId: Int): Pair<List<WantedItem>, Int> {
+        var next = nextId
+        val items = args.optJSONArray("items") ?: JSONArray()
+        val list = (0 until items.length()).mapNotNull { i ->
+            val o = items.optJSONObject(i) ?: return@mapNotNull null
+            val name = o.optString("name").trim().take(80).ifEmpty { return@mapNotNull null }
+            WantedItem(
+                name = name,
+                search = o.optString("search").trim().take(80).ifEmpty { name },
+                want = if (o.isNull("want")) null else o.optString("want").trim().ifEmpty { null }?.take(20),
+                count = o.optInt("count", 1).coerceIn(1, 20),
+                id = current.firstOrNull { it.name.equals(name, ignoreCase = true) }?.id ?: next++,
+                needs = texts(o.optJSONArray("needs")),
+                avoid = texts(o.optJSONArray("avoid")),
+                open = texts(o.optJSONArray("open"))
+            )
+        }.distinctBy { it.name.lowercase() }
+        return list to next
+    }
+
+    /**
+     * Reads show_results. Unknown ids are dropped, as is a second pick on the same site. An item
+     * on the [current] list (by name) keeps its id and what the shopper said about it; the others
+     * get ids from [nextId] on.
      */
     fun parseResults(args: JSONObject, book: ListingBook, current: List<WantedItem>, nextId: Int): Pair<List<Chosen>, Int> {
         var next = nextId
@@ -199,44 +318,60 @@ object ShoppingAgent {
             val search = o.optString("search").trim().take(80).ifEmpty { name }
             val want = if (o.isNull("want")) null else o.optString("want").trim().ifEmpty { null }?.take(20)
             val count = o.optInt("count", 1).coerceIn(1, 20)
-            val id = current.firstOrNull { it.name.equals(name, ignoreCase = true) }?.id ?: next++
-            val picks = mutableListOf<Pair<Listing, String>>()
+            val known = current.firstOrNull { it.name.equals(name, ignoreCase = true) }
+            val item = WantedItem(
+                name, search, want, count, known?.id ?: next++,
+                needs = known?.needs.orEmpty(), avoid = known?.avoid.orEmpty(), open = known?.open.orEmpty()
+            )
+            val picks = mutableListOf<Pick>()
             val list = o.optJSONArray("picks") ?: JSONArray()
             for (j in 0 until list.length()) {
-                val p = list.optJSONObject(j) ?: continue
-                val listing = book[p.optString("id")] ?: continue
-                if (picks.any { it.first.site == listing.site }) continue
-                picks += listing to p.optString("reason").trim().take(120)
+                val p = list.optJSONObject(j)?.let { pick(it, book) } ?: continue
+                if (picks.any { it.listing.site == p.listing.site }) continue
+                picks += p
             }
             // Other good choices: real ids only, never a pick again, no repeats.
-            val alternatives = mutableListOf<Pair<Listing, String>>()
+            val alternatives = mutableListOf<Pick>()
             val others = o.optJSONArray("alternatives") ?: JSONArray()
             for (j in 0 until others.length()) {
                 if (alternatives.size >= MAX_ALTERNATIVES) break
-                val p = others.optJSONObject(j) ?: continue
-                val listing = book[p.optString("id")] ?: continue
-                if (picks.any { it.first.id == listing.id } || alternatives.any { it.first.id == listing.id }) continue
+                val p = others.optJSONObject(j)?.let { pick(it, book) } ?: continue
+                if (picks.any { it.listing.id == p.listing.id } || alternatives.any { it.listing.id == p.listing.id }) continue
                 // So one site can't fill the shortlist.
-                if (alternatives.count { it.first.site == listing.site } >= MAX_ALTERNATIVES_PER_SITE) continue
-                alternatives += listing to p.optString("reason").trim().take(120)
+                if (alternatives.count { it.listing.site == p.listing.site } >= MAX_ALTERNATIVES_PER_SITE) continue
+                alternatives += p
             }
-            Chosen(WantedItem(name, search, want, count, id), picks, o.optString("note").trim().take(300).ifEmpty { null }, alternatives)
+            Chosen(item, picks, o.optString("note").trim().take(300).ifEmpty { null }, alternatives)
         }
         return chosen to next
     }
 
+    /**
+     * The recommendation in show_results: [siteKey] turns the site's name into its key. Null
+     * when there is none, or it names a site with no picks.
+     */
+    fun parseRecommendation(args: JSONObject, chosen: List<Chosen>, siteKey: (String) -> String?): Recommendation? {
+        val o = args.optJSONObject("recommend") ?: return null
+        val reason = o.optString("reason").trim().take(160)
+        val name = o.optString("site").trim()
+        if (name.isEmpty()) return reason.ifEmpty { null }?.let { Recommendation(null, it) }
+        val key = siteKey(name) ?: return null
+        if (chosen.none { c -> c.picks.any { it.listing.site == key } }) return null
+        return Recommendation(key, reason)
+    }
+
     /** The picks as the app's usual results: each item's options by site, cheapest first. */
-    fun result(chosen: List<Chosen>, siteKeys: List<String>, siteName: (String) -> String): BasketResult {
-        fun option(item: WantedItem, listing: Listing, reason: String): ItemOption {
-            val (packs, more) = packsFor(item, listing.offer)
-            return ItemOption(listing.site, listing.offer, packs, more, reason.ifEmpty { null })
+    fun result(chosen: List<Chosen>, siteKeys: List<String>, recommended: Recommendation? = null): BasketResult {
+        fun option(item: WantedItem, p: Pick): ItemOption {
+            val (packs, more) = packsFor(item, p.listing.offer)
+            return ItemOption(p.listing.site, p.listing.offer, packs, more, p.reason.ifEmpty { null }, p.checked, p.unconfirmed)
         }
         val plans = chosen.map { c ->
-            val options = c.picks.map { (listing, reason) -> option(c.item, listing, reason) }.sortedBy { it.cost }
-            val alternatives = c.alternatives.map { (listing, reason) -> option(c.item, listing, reason) }
+            val options = c.picks.map { option(c.item, it) }.sortedBy { it.cost }
+            val alternatives = c.alternatives.map { option(c.item, it) }
             ItemPlan(c.item, options, c.note, alternatives = alternatives)
         }
         val used = siteKeys.filter { site -> plans.any { p -> p.options.any { it.providerKey == site } } }
-        return BasketResult(plans, used.ifEmpty { siteKeys })
+        return BasketResult(plans, used.ifEmpty { siteKeys }, recommended)
     }
 }

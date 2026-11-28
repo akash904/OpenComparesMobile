@@ -71,6 +71,40 @@ class AgentLoopTest {
     }
 
     @Test
+    fun photosFollowTheToolResultsAndAQuestionEndsTheRun() = runBlocking {
+        var pending = emptyList<JSONObject>()
+        var asked = false
+        val look = AgentTool("look_at", "Shows photos", JSONObject("""{"type":"object","properties":{}}""")) {
+            pending = listOf(JSONObject().put("role", "user").put("content", "photo here"))
+            "The photos follow."
+        }
+        val ask = AgentTool("ask_shopper", "Asks", JSONObject("""{"type":"object","properties":{}}""")) {
+            asked = true
+            "Asked."
+        }
+        val seen = mutableListOf<JSONArray>()
+        val loop = AgentLoop(
+            listOf(look, ask),
+            turn = { input, _ ->
+                seen += JSONArray(input.toString())
+                if (seen.size == 1) ResponseTurn("", listOf(call("1", "look_at", "{}")))
+                else ResponseTurn("", listOf(call("2", "ask_shopper", "{}")))
+            },
+            afterTools = { pending.also { pending = emptyList() } },
+            stopNow = { asked }
+        )
+        val result = loop.run(JSONArray())
+        // The photo message comes right after the look_at output, and only once.
+        val second = seen[1]
+        assertEquals("function_call_output", second.getJSONObject(1).getString("type"))
+        assertEquals("photo here", second.getJSONObject(2).getString("content"))
+        // The question ended the run without another model turn.
+        assertEquals(2, seen.size)
+        assertTrue(result.finished)
+        assertEquals("", result.text)
+    }
+
+    @Test
     fun stopsAfterTheTurnLimit() = runBlocking {
         val loop = AgentLoop(listOf(priceTool), maxTurns = 3, turn = { _, _ ->
             ResponseTurn("", listOf(call("x", "get_price", """{"item":"rice"}""")))
