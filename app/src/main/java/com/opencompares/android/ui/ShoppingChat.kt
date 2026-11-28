@@ -52,6 +52,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -145,6 +146,21 @@ fun ShoppingChat(
     LaunchedEffect(session.entries.size, work) {
         val count = listState.layoutInfo.totalItemsCount
         if (count > 0) listState.animateScrollToItem(count - 1)
+    }
+    // When the chat gets less room (the list bar or the keyboard opening), keep the newest
+    // messages and quick replies in view, if they were in view before.
+    LaunchedEffect(listState) {
+        var lastHeight = 0
+        var atEnd = true
+        snapshotFlow { listState.layoutInfo.viewportSize.height to listState.canScrollForward }.collect { (height, canScrollForward) ->
+            if (height < lastHeight && atEnd) {
+                val count = listState.layoutInfo.totalItemsCount
+                if (count > 0) listState.scrollToItem(count - 1)
+            } else {
+                atEnd = !canScrollForward
+            }
+            lastHeight = height
+        }
     }
 
     // Surface also stops touches reaching the panes underneath.
