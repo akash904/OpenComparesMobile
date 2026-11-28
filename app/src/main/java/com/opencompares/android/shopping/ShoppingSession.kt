@@ -1215,26 +1215,38 @@ class ShoppingSession(
      */
     private suspend fun searchOnce(driver: PaneDriver, key: String, query: String): PageOffers? {
         val url = driver.searchUrl(key, query) ?: return null
-        val loadsBefore = driver.loads(key)
-        driver.navigate(key, url)
-        withTimeoutOrNull(PAGE_LOAD_TIMEOUT_MS) { snapshotFlow { driver.loads(key) }.first { it > loadsBefore } }
-        var last: PageOffers? = null
-        repeat(MAX_READS) {
-            delay(READ_INTERVAL_MS)
-            val raw = (reader.read(key, driver.view(key)) as? PaneReadResult.Read)?.page
-            val previous = last
-            if (raw != null && previous != null && settled(previous, raw)) {
-                // Listings from the site's other store (Flipkart Minutes) are left out; when they
-                // were most of what showed, swipe for the site's own.
-                val page = withoutOtherStore(raw)
-                if (debugLog) Log.d(TAG, "$key '$query': ${page.offers.size} offers (${raw.offers.size - page.offers.size} from its other store), login=${page.needsLogin}")
-                val linked = page.offers.count { it.link != null }
-                return if (raw.offers.any { it.link != null } && linked < FEW_OFFERS) more(driver, key, page) else page
+        for (attempt in 0..OTHER_STORE_RELOADS) {
+            val loadsBefore = driver.loads(key)
+            driver.navigate(key, url)
+            withTimeoutOrNull(PAGE_LOAD_TIMEOUT_MS) { snapshotFlow { driver.loads(key) }.first { it > loadsBefore } }
+            var raw: PageOffers? = null
+            var last: PageOffers? = null
+            for (read in 0 until MAX_READS) {
+                delay(READ_INTERVAL_MS)
+                val now = (reader.read(key, driver.view(key)) as? PaneReadResult.Read)?.page
+                val previous = last
+                last = now
+                if (now != null && previous != null && settled(previous, now)) {
+                    raw = now
+                    break
+                }
             }
-            last = raw
+            if (raw == null) {
+                if (debugLog) Log.d(TAG, "$key '$query': unsettled, ${last?.offers?.size} offers")
+                return last?.let(::withoutOtherStore)
+            }
+            // Listings from the site's other store (Flipkart Minutes) are left out.
+            val page = withoutOtherStore(raw)
+            if (debugLog) Log.d(TAG, "$key '$query': ${page.offers.size} offers (${raw.offers.size - page.offers.size} from its other store), login=${page.needsLogin}")
+            val linked = page.offers.count { it.link != null }
+            val anyLinked = raw.offers.any { it.link != null }
+            // Now and then Flipkart answers desktop view with its phone page, which for many
+            // searches lists only Flipkart Minutes products: load the search again.
+            if (linked == 0 && anyLinked && attempt < OTHER_STORE_RELOADS) continue
+            // When the other store's listings were most of what showed, swipe for the site's own.
+            return if (anyLinked && linked < FEW_OFFERS) more(driver, key, page) else page
         }
-        if (debugLog) Log.d(TAG, "$key '$query': unsettled, ${last?.offers?.size} offers")
-        return last?.let(::withoutOtherStore)
+        return null
     }
 
     /**
@@ -1334,6 +1346,8 @@ class ShoppingSession(
         /** Fewer linked results than this on a page, and the pane is swiped for more. */
         private const val FEW_OFFERS = 6
         private const val MORE_SWIPES = 3
+        /** Loads of a search again when it showed only the site's other store (Flipkart Minutes). */
+        private const val OTHER_STORE_RELOADS = 2
         /** Rounds of [MORE_SWIPES] at most, while too few of a site's own results show. */
         private const val MAX_SWIPE_ROUNDS = 4
         private const val SWIPE_MOVES = 12

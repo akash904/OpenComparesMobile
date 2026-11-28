@@ -108,7 +108,8 @@ data class PaneState(
     }
 
     companion object {
-        fun initial(provider: Provider) = PaneState(currentUrl = provider.home(), zoom = provider.defaultZoom)
+        fun initial(provider: Provider) =
+            PaneState(currentUrl = provider.home(), zoom = provider.defaultZoom, desktopMode = provider.desktop)
 
         /** Connection problems get an "offline" message; anything else is a failed load. */
         fun errorKindFor(errorCode: Int): PaneError.Kind = when (errorCode) {

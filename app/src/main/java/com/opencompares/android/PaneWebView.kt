@@ -17,6 +17,8 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.UserAgentMetadata
+import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import androidx.compose.runtime.Composable
@@ -49,6 +51,10 @@ class PaneWebView(context: Context) : ScrollChainingWebView(context) {
     /** Zoom the next finished page should get. */
     var targetZoom = 50
     var systemUserAgent: String = ""
+    /** The WebView's own client hints (a phone's), to put back when desktop view is turned off. */
+    var systemHints: UserAgentMetadata? = null
+    /** Whether the client hints now say desktop; null before they were first set. */
+    var desktopHints: Boolean? = null
     var isDestroyed = false
         private set
 
@@ -159,9 +165,24 @@ private fun desiredUserAgent(wv: PaneWebView, provider: Provider, pane: PaneStat
     else -> wv.systemUserAgent
 }
 
+/**
+ * Sets the pane's user agent and, in desktop view, its client hints too. A WebView tells sites
+ * it is a phone in its hints (Sec-CH-UA-Mobile) whatever its user agent says, and some sites,
+ * Flipkart among them, then serve their phone pages.
+ */
+private fun PaneWebView.useAgent(ua: String, desktop: Boolean) {
+    if (settings.userAgentString != ua) settings.userAgentString = ua
+    if (desktopHints == desktop || !WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) return
+    val own = systemHints ?: WebSettingsCompat.getUserAgentMetadata(settings).also { systemHints = it }
+    val hints = if (desktop) {
+        UserAgentMetadata.Builder(own).setMobile(false).setPlatform("Linux").setPlatformVersion("").setModel("").build()
+    } else own
+    WebSettingsCompat.setUserAgentMetadata(settings, hints)
+    desktopHints = desktop
+}
+
 private fun applyPaneState(wv: PaneWebView, provider: Provider, pane: PaneState) {
-    val ua = desiredUserAgent(wv, provider, pane)
-    if (wv.settings.userAgentString != ua) wv.settings.userAgentString = ua
+    wv.useAgent(desiredUserAgent(wv, provider, pane), pane.desktopMode)
 
     wv.targetZoom = pane.zoom
     var navigated = false
@@ -234,7 +255,7 @@ private fun createPaneWebView(
     isFocusableInTouchMode = true
 
     systemUserAgent = settings.userAgentString
-    settings.userAgentString = desiredUserAgent(this, provider, pane)
+    useAgent(desiredUserAgent(this, provider, pane), pane.desktopMode)
 
     // The pane keeps every touch. Drags the page can't use reach the grid via chainTarget.
     setOnTouchListener { v, event ->

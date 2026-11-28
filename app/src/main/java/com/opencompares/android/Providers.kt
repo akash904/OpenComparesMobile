@@ -10,7 +10,12 @@ data class Provider(
     val homeUrl: String? = null,
     val defaultZoom: Int = 50,
     /** The site's cart page, where its bill is shown; null when not known. */
-    val cartUrl: String? = null
+    val cartUrl: String? = null,
+    /**
+     * Opens in desktop view: more results on one page. Flipkart's phone site lists Flipkart
+     * Minutes products first, and draws more results only while a finger scrolls.
+     */
+    val desktop: Boolean = false
 ) {
     fun buildUrl(query: String): String {
         val enc = URLEncoder.encode(query, Charsets.UTF_8.name())
@@ -151,7 +156,8 @@ val MVP_PROVIDERS = listOf(
         urlTemplate = "https://www.flipkart.com/search?q={QUERY}",
         homeUrl = "https://www.flipkart.com/",
         defaultZoom = 65,
-        cartUrl = "https://www.flipkart.com/viewcart?marketplace=FLIPKART"
+        cartUrl = "https://www.flipkart.com/viewcart?marketplace=FLIPKART",
+        desktop = true
     ),
     Provider(
         key = "meesho",

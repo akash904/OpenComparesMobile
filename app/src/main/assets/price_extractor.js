@@ -18,7 +18,7 @@
   var ETA_RE = /\b\d{1,3}\s?(?:mins?|minutes|hrs?|hours)\b/i;
   var OOS_RE = /out of stock|sold out|notify me|currently unavailable|not available/i;
   var ADD_RE = /^(?:add|add to cart|add to bag|\+ ?add|add\s*\+)$/i;
-  var NOISE_LINE_RE = /^(?:add|add to cart|add to bag|sponsored|ad|bestseller|new|off|options?|\d+ options?|view similar|save for later|buy now|notify(?: me)?|sold out|one-time purchase|subscribe & save|amazon now|prime|\+|−|-)$/i;
+  var NOISE_LINE_RE = /^(?:add|add to cart|add to bag|sponsored|ad|bestseller|bank offer|new|off|options?|\d+ options?|view similar|save for later|buy now|notify(?: me)?|sold out|one-time purchase|subscribe & save|amazon now|prime|\+|−|-)$/i;
   // Cart and checkout bars carry a price but are not products.
   var NOT_A_PRODUCT_RE = /^(?:view cart|go to cart|cart|proceed|checkout|place order|pay|total|subtotal|bill details|item total|unlock free delivery|get free delivery|free delivery)\b/i;
   var QTY_ALL_RE = new RegExp(QTY_RE.source, "gi");
@@ -246,6 +246,23 @@
     return best;
   }
 
+  // A name cut short on the page ("Winston Nut Groomer 1.0 Lite Rechargeable Waterproof Bo...",
+  // Flipkart's desktop grid) is whole in the link's title or the photo's alt text: use that when
+  // it starts with what the page shows.
+  function fullName(card, name) {
+    if (!/(\.\.\.|…)$/.test(name)) return name;
+    var shown = name.replace(/\s*(\.\.\.|…)$/, "").replace(/\s+/g, " ").toLowerCase();
+    if (shown.length < 8) return name;
+    var holders = card.querySelectorAll("[title], img[alt]");
+    var own = card.matches && card.matches("[title]") ? [card] : [];
+    var all = own.concat(Array.prototype.slice.call(holders));
+    for (var i = 0; i < all.length; i++) {
+      var full = (all[i].getAttribute("title") || all[i].getAttribute("alt") || "").replace(/\s+/g, " ").trim();
+      if (full.length > shown.length && full.toLowerCase().indexOf(shown) === 0) return full;
+    }
+    return name;
+  }
+
   // Pack size: a separate size line beats a size inside the name ("25 g High Protein Milk"),
   // and grams or millilitres beat a bare "1 pack" or "1 pc".
   // A line that is only a size ("1 ltr", "1 pack (500 ml)") beats one inside a description.
@@ -269,7 +286,7 @@
     if (!(cards[q].price.value > 0)) continue;
     var body = text(cd);
     var lines = body.split(/\n+/);
-    var name = pickName(cd, lines);
+    var name = fullName(cd, pickName(cd, lines));
     if (!name) {
       var img = cd.querySelector("img[alt]");
       if (img && img.alt && img.alt.length > 3) name = img.alt.trim();
