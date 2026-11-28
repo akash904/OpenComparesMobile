@@ -271,7 +271,8 @@ fun ShoppingChat(
                 items(session.entries.drop(1), key = { it.id }) { entry ->
                     when (entry) {
                         is ChatEntry.FromUser -> Bubble(entry.text, fromUser = true)
-                        is ChatEntry.FromAssistant -> Bubble(entry.text, fromUser = false, isError = entry.isError)
+                        is ChatEntry.FromAssistant ->
+                            if (entry.usageLimit) UsageLimitCard() else Bubble(entry.text, fromUser = false, isError = entry.isError)
                         is ChatEntry.ListCard -> ListCard(entry.items, entry.diff, entry.full)
                         is ChatEntry.ResultCard -> ResultCard(
                             entry = entry,
@@ -304,9 +305,9 @@ fun ShoppingChat(
                 if (!signedIn) {
                     item(key = "sign-in") {
                         Column {
-                            Bubble("Sign in with ChatGPT so I can read your list and match products across sites. It uses your own ChatGPT plan.", fromUser = false)
-                            Spacer(Modifier.height(6.dp))
-                            OutlinedButton(onClick = onSignIn) { Text("Sign in with ChatGPT") }
+                            Bubble("Use your ChatGPT plan so I can read your list and find the best products across sites.", fromUser = false)
+                            Spacer(Modifier.height(8.dp))
+                            ContinueWithChatGptButton(onClick = onSignIn)
                         }
                     }
                 }
@@ -343,6 +344,12 @@ fun ShoppingChat(
             }
             AutoModeRow(autoMode, autoEmptyFirst, onClick = { autoSetup = true })
             MessageInput(enabled = signedIn, canSend = work == ShoppingWork.Idle, autoMode = autoMode, onSend = onSend)
+            // OpenAI asks for this near the message box while the ChatGPT plan pays for requests.
+            if (signedIn) {
+                Box(Modifier.fillMaxWidth().padding(bottom = 2.dp), contentAlignment = Alignment.Center) {
+                    ChatGptPlanLine()
+                }
+            }
         }
     }
 }

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -32,7 +33,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.MoreVert
@@ -288,32 +288,50 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                     }
                 },
                 actions = {
+                    // Centred in the bar: it is shorter than a standard top bar.
                     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
-                        if (viewModel.shopping.canReset) {
-                            IconButton(onClick = { confirmReset = true }, modifier = Modifier.size(32.dp)) {
+                        Row(
+                            Modifier.fillMaxHeight().padding(end = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (viewModel.shopping.canReset) {
+                                IconButton(onClick = { confirmReset = true }, modifier = Modifier.size(36.dp)) {
+                                    Icon(
+                                        Icons.Filled.RestartAlt,
+                                        contentDescription = "New chat",
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            IconButton(onClick = { showChat = false }, modifier = Modifier.size(36.dp)) {
                                 Icon(
-                                    Icons.Filled.RestartAlt,
-                                    contentDescription = "New chat",
+                                    Icons.Filled.GridView,
+                                    contentDescription = "Show sites",
                                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
-                        }
-                        IconButton(onClick = { showChat = false }, modifier = Modifier.size(32.dp)) {
-                            Icon(
-                                Icons.Filled.GridView,
-                                contentDescription = "Show sites",
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        IconButton(onClick = { showChatGpt = true }, modifier = Modifier.size(32.dp)) {
-                            Icon(
-                                Icons.Filled.AutoAwesome,
-                                contentDescription = "ChatGPT",
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            IconButton(onClick = { showChatGpt = true }, modifier = Modifier.size(36.dp)) {
+                                // The ChatGPT mark, with a dot once the plan is connected.
+                                Box {
+                                    Icon(
+                                        painterResource(R.drawable.ic_chatgpt_logo),
+                                        contentDescription = "ChatGPT account",
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    if ((chatGptState as? AccountState.SignedIn)?.hasPlanUsage == true) {
+                                        Box(
+                                            Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .size(7.dp)
+                                                .background(CONNECTED_DOT, CircleShape)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 },
@@ -519,6 +537,8 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
     }
 }
 
+private val CONNECTED_DOT = androidx.compose.ui.graphics.Color(0xFF2E7D32)
+
 /** The share of the screen the live sites take while the shopper watches them work; the chat keeps the rest. */
 private const val WATCH_STRIP_SHARE = 0.56f
 
@@ -698,7 +718,7 @@ private fun SitesBar(
                     )
                     DropdownMenuItem(
                         text = { Text("ChatGPT account") },
-                        leadingIcon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null) },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_chatgpt_logo), contentDescription = null, modifier = Modifier.size(22.dp)) },
                         onClick = {
                             menuOpen = false
                             onChatGpt()

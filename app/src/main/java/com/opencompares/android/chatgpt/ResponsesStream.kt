@@ -80,6 +80,9 @@ class SiwcApiException(
         get() = httpStatus == 401 || code in SIGN_IN_AGAIN_CODES
 
     companion object {
+        /** The plan's or this app's usage limit was reached. */
+        const val USAGE_LIMIT_CODE = "subscription_sharing_usage_limit_exceeded"
+
         private val SIGN_IN_AGAIN_CODES = setOf(
             "invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired",
             "refresh_token_invalidated", "refresh_token_reused", "subscription_sharing_invalid_user"
@@ -101,10 +104,10 @@ class SiwcApiException(
         }
 
         fun userMessageFor(httpStatus: Int, code: String?, serverMessage: String?): String = when (code) {
-            "subscription_sharing_usage_limit_exceeded" ->
+            USAGE_LIMIT_CODE ->
                 "Usage limit reached. Review your plan or this app's limit in ChatGPT settings."
             "subscription_sharing_user_not_eligible" ->
-                "Your ChatGPT plan can't be used in other apps. A Go, Plus, Pro or Business plan is needed."
+                "ChatGPT plan usage isn't available for this account or workspace. Check your plan in ChatGPT settings."
             "subscription_sharing_usage_unavailable" ->
                 "ChatGPT plan usage is temporarily unavailable. Try again shortly."
             "subscription_sharing_unsupported_capability" ->

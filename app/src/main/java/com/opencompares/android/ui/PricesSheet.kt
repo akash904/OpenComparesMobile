@@ -203,7 +203,7 @@ private fun ComparisonSection(
                 if (signedIn) {
                     Button(onClick = onCompare, enabled = enabled) { Text("Compare with ChatGPT") }
                 } else {
-                    OutlinedButton(onClick = onSignIn) { Text("Sign in with ChatGPT to compare") }
+                    ContinueWithChatGptButton(onClick = onSignIn)
                 }
                 Spacer(Modifier.height(4.dp))
                 Hint("Sends only the product names, sizes and prices listed below to ChatGPT, using your plan.")
@@ -219,7 +219,7 @@ private fun ComparisonSection(
                 Text(state.message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                 Spacer(Modifier.height(4.dp))
                 if (state.signInNeeded) {
-                    OutlinedButton(onClick = onSignIn) { Text("Sign in with ChatGPT") }
+                    ContinueWithChatGptButton(onClick = onSignIn)
                 } else {
                     TextButton(onClick = onCompare) { Text("Try again") }
                 }

@@ -62,6 +62,17 @@ class OAuthTest {
         assertNull(params["agent_name_hint"])
         assertEquals("old.id.token", params["id_token_hint"])
         assertEquals("http://127.0.0.1:54321/auth/callback", params["redirect_uri"])
+        // An ordinary sign-in never forces the consent screen.
+        assertNull(params["prompt"])
+    }
+
+    @Test
+    fun allowingPlanUsageLaterAsksForConsentAgain() {
+        val pending = PendingAuthorization.create(54321, knownClientId = "oaiapp_abc", hostId = host)
+        val params = parseQuery(URI(AuthorizeUrl.build(pending, idTokenHint = "old.id.token", askConsent = true)).rawQuery)
+        assertEquals("consent", params["prompt"])
+        assertEquals("oaiapp_abc", params["client_id"])
+        assertTrue(params.getValue("scope").contains("chatgpt.tokens.use.direct"))
     }
 
     @Test

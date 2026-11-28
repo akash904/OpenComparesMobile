@@ -32,10 +32,11 @@ class ChatGptViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { account.load() }
     }
 
-    fun signIn(openBrowser: (String) -> Unit) {
+    /** Signs in; with [askConsent], asks a signed-in user again to allow ChatGPT plan usage. */
+    fun signIn(openBrowser: (String) -> Unit, askConsent: Boolean = false) {
         if (signInJob?.isActive == true) return
         connectionTest = ConnectionTest.Idle
-        signInJob = viewModelScope.launch { account.signIn(openBrowser) }
+        signInJob = viewModelScope.launch { account.signIn(openBrowser, askConsent) }
     }
 
     fun cancelSignIn() {

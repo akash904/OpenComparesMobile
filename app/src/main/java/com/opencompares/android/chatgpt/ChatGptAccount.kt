@@ -2,6 +2,7 @@ package com.opencompares.android.chatgpt
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -15,7 +16,8 @@ import org.json.JSONObject
 /** What the app currently knows about the user's ChatGPT connection. */
 sealed interface AccountState {
     data object Loading : AccountState
-    data class SignedOut(val message: String? = null) : AccountState
+    /** [message] is a problem to show; [notice] is information, such as an unconfirmed sign-out. */
+    data class SignedOut(val message: String? = null, val notice: String? = null) : AccountState
     data class SigningIn(val step: String) : AccountState
     data class SignedIn(
         val email: String?,
@@ -48,19 +50,27 @@ class ChatGptAccount private constructor(private val appContext: Context) {
     /**
      * Signs in through the browser. [openBrowser] must show [url] in a browser tab; the
      * call then waits for OpenAI's redirect to the app's loopback listener.
+     *
+     * With [askConsent], a signed-in user is asked again for ChatGPT plan usage they didn't
+     * allow before. If that attempt is cancelled or fails, they stay signed in as they were.
      */
-    suspend fun signIn(openBrowser: (url: String) -> Unit) {
+    suspend fun signIn(openBrowser: (url: String) -> Unit, askConsent: Boolean = false) {
         val existing = withContext(Dispatchers.IO) { store.load() }
         // The host ID must be chosen and saved before the first sign-in and then reused.
         val base = existing ?: StoredCredentials(hostId = SiwcConfig.newHostId())
         if (existing == null) withContext(Dispatchers.IO) { store.save(base) }
+        // A sign-in that doesn't finish leaves a signed-in user as they were.
+        val stayAs = existing?.takeIf { it.isSignedIn }?.toState()
+        fun failed(message: String?) {
+            _state.value = stayAs ?: AccountState.SignedOut(message)
+        }
 
         val server = withContext(Dispatchers.IO) { LoopbackCallbackServer.start() }
         val pending = PendingAuthorization.create(server.port, base.clientId, base.hostId)
         SignInKeepAliveService.start(appContext)
         try {
             _state.value = AccountState.SigningIn("Finish signing in in your browser.")
-            openBrowser(AuthorizeUrl.build(pending, idTokenHint = base.idToken))
+            openBrowser(AuthorizeUrl.build(pending, idTokenHint = base.idToken, askConsent = askConsent))
 
             val returnUri = AuthReturnActivity.returnUri(appContext)
             val params = withTimeout(SIGN_IN_TIMEOUT_MS) {
@@ -72,7 +82,7 @@ class ChatGptAccount private constructor(private val appContext: Context) {
             val callback = when (result) {
                 is CallbackResult.Code -> result
                 is CallbackResult.Denied -> {
-                    _state.value = AccountState.SignedOut("Sign-in was cancelled.")
+                    failed("Sign-in was cancelled.")
                     return
                 }
                 is CallbackResult.Invalid -> throw IllegalStateException(result.reason)
@@ -116,16 +126,16 @@ class ChatGptAccount private constructor(private val appContext: Context) {
             withContext(Dispatchers.IO) { store.save(creds) }
             _state.value = creds.toState()
         } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-            _state.value = AccountState.SignedOut("Sign-in timed out. Please try again.")
+            failed("Sign-in timed out. Please try again.")
         } catch (e: kotlinx.coroutines.CancellationException) {
-            _state.value = AccountState.SignedOut()
+            failed(null)
             throw e
         } catch (e: SiwcApiException) {
-            _state.value = AccountState.SignedOut(e.userMessage)
+            failed(e.userMessage)
         } catch (e: IdTokenException) {
-            _state.value = AccountState.SignedOut("Couldn't verify your ChatGPT sign-in: ${e.message}")
+            failed("Couldn't verify your ChatGPT sign-in: ${e.message}")
         } catch (e: Exception) {
-            _state.value = AccountState.SignedOut(e.message ?: "Sign-in failed. Please try again.")
+            failed(e.message ?: "Sign-in failed. Please try again.")
         } finally {
             server.close()
             SignInKeepAliveService.stop(appContext)
@@ -211,16 +221,40 @@ class ChatGptAccount private constructor(private val appContext: Context) {
         _state.value = updated.toState()
     }
 
-    /** Revokes the session at OpenAI, then clears tokens. The registration itself is kept for reuse. */
+    /**
+     * Revokes the session at OpenAI, then clears tokens. The registration itself is kept for reuse.
+     * If OpenAI doesn't confirm the revocation, the user is told and can disconnect the app in
+     * ChatGPT settings.
+     */
     suspend fun signOut() {
         val creds = withContext(Dispatchers.IO) { store.load() } ?: return
         val clientId = creds.clientId
         val refreshToken = creds.refreshToken
-        if (clientId != null && refreshToken != null) {
-            runCatching { client.revoke(clientId, refreshToken) }
-        }
+        val confirmed = clientId == null || refreshToken == null || revokeConfirmed(clientId, refreshToken)
         withContext(Dispatchers.IO) { store.save(creds.signedOut()) }
-        _state.value = AccountState.SignedOut()
+        _state.value = AccountState.SignedOut(
+            notice = if (confirmed) null else
+                "You're signed out on this phone, but OpenAI didn't confirm it. To be sure, disconnect Open Compares in your ChatGPT settings."
+        )
+    }
+
+    /** Revokes [refreshToken], retrying network and server failures with a growing wait. */
+    private suspend fun revokeConfirmed(clientId: String, refreshToken: String): Boolean {
+        repeat(REVOKE_ATTEMPTS) { attempt ->
+            if (attempt > 0) delay(1_000L shl (attempt - 1))
+            try {
+                client.revoke(clientId, refreshToken)
+                return true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: SiwcApiException) {
+                // Only server failures are worth another try.
+                if (e.httpStatus < 500) return false
+            } catch (_: Exception) {
+                // A network failure: try again.
+            }
+        }
+        return false
     }
 
     private fun StoredCredentials.toState(): AccountState =
@@ -232,6 +266,7 @@ class ChatGptAccount private constructor(private val appContext: Context) {
 
     companion object {
         private const val SIGN_IN_TIMEOUT_MS = 10 * 60 * 1000L
+        private const val REVOKE_ATTEMPTS = 3
 
         @Volatile private var instance: ChatGptAccount? = null
 

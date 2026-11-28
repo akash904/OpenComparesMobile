@@ -53,7 +53,9 @@ sealed interface ChatEntry {
         val text: String,
         val isError: Boolean = false,
         /** Quick replies for the shopper's next message. */
-        val suggestions: List<String> = emptyList()
+        val suggestions: List<String> = emptyList(),
+        /** The ChatGPT plan's usage limit stopped the request: shown as OpenAI's usage-limit message. */
+        val usageLimit: Boolean = false
     ) : ChatEntry
     /**
      * The list after a message, with what that message changed (null for no earlier list).
@@ -1729,7 +1731,8 @@ class ShoppingSession(
             is ShoppingFormatException -> "ChatGPT's answer couldn't be read. Try again."
             else -> e.message ?: "Something went wrong. Try again."
         }
-        add { ChatEntry.FromAssistant(it, message, isError = true) }
+        val usageLimit = e is SiwcApiException && e.code == SiwcApiException.USAGE_LIMIT_CODE
+        add { ChatEntry.FromAssistant(it, message, isError = true, usageLimit = usageLimit) }
     }
 
     private fun add(make: (Long) -> ChatEntry) {

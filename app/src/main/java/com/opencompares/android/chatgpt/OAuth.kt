@@ -130,8 +130,10 @@ object AuthorizeUrl {
     /**
      * Builds the authorize URL. First-time registration uses the dynamic client and the
      * agent name; returning hosts use their issued client ID and may hint the last account.
+     * [askConsent] shows the permissions again, to allow ChatGPT plan usage declined before;
+     * an ordinary sign-in never forces it.
      */
-    fun build(pending: PendingAuthorization, idTokenHint: String? = null): String {
+    fun build(pending: PendingAuthorization, idTokenHint: String? = null, askConsent: Boolean = false): String {
         val params = linkedMapOf<String, String>()
         params["client_id"] = pending.knownClientId ?: SiwcConfig.DYNAMIC_CLIENT_ID
         if (pending.isRegistration) params["agent_name_hint"] = SiwcConfig.AGENT_NAME
@@ -145,6 +147,7 @@ object AuthorizeUrl {
         params["code_challenge_method"] = "S256"
         params["code_challenge"] = Pkce.challenge(pending.codeVerifier)
         if (!pending.isRegistration && idTokenHint != null) params["id_token_hint"] = idTokenHint
+        if (askConsent) params["prompt"] = "consent"
         return SiwcConfig.AUTHORIZE_URL + "?" + formEncode(params)
     }
 }

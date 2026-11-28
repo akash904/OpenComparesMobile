@@ -47,7 +47,7 @@ class StreamAndServerTest {
         assertEquals("refresh_token_reused", oauth.code)
         assertTrue(oauth.requiresSignIn)
         val notEligible = SiwcApiException.fromBody(403, """{"error":{"code":"subscription_sharing_user_not_eligible"}}""")
-        assertTrue(notEligible.userMessage.contains("Go, Plus, Pro or Business"))
+        assertTrue(notEligible.userMessage.contains("isn't available for this account"))
     }
 
     private fun get(url: String): Pair<Int, String> {
