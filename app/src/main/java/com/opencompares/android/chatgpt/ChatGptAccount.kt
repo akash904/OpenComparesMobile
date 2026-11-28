@@ -201,11 +201,29 @@ class ChatGptAccount private constructor(private val appContext: Context) {
      * returns what the model said and did. The caller appends the returned items and any tool
      * results to [input] for the next step.
      */
-    suspend fun turn(instructions: String, input: JSONArray, tools: JSONArray, onDelta: (String) -> Unit = {}): ResponseTurn {
+    suspend fun turn(
+        instructions: String,
+        input: JSONArray,
+        tools: JSONArray,
+        onDelta: (String) -> Unit = {},
+        /** How much the model thinks first ("low" is quicker); dropped for a model that won't take it. */
+        effort: String? = null
+    ): ResponseTurn {
         val token = accessToken()
         val model = chooseModel(token, refresh = false)
-        return client.streamTurn(token, model, input, instructions, tools, onDelta)
+        val asked = effort?.takeUnless { model in noEffort }
+        return try {
+            client.streamTurn(token, model, input, instructions, tools, onDelta, asked)
+        } catch (e: Exception) {
+            if (asked == null || e is kotlinx.coroutines.CancellationException || e.message?.contains("reasoning", ignoreCase = true) != true) throw e
+            // This model doesn't take a reasoning effort: ask without one, now and from now on.
+            noEffort += model
+            client.streamTurn(token, model, input, instructions, tools, onDelta, null)
+        }
     }
+
+    /** Models that refused a reasoning effort, so it isn't sent to them again. */
+    private val noEffort = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     /** The saved model if the plan still offers it, else the plan's first listed model. */
     private suspend fun chooseModel(token: String, refresh: Boolean): String {

@@ -158,7 +158,7 @@ object AgentEval {
     private suspend fun play(chatGpt: ChatGptAccount, input: JSONArray, trace: Trace, book: ListingBook, list: MutableList<WantedItem>) {
         val loop = AgentLoop(
             tools(trace, book, list),
-            turn = { i, definitions -> chatGpt.turn(ShoppingAgent.INSTRUCTIONS, i, definitions) },
+            turn = { i, definitions -> chatGpt.turn(ShoppingAgent.INSTRUCTIONS, i, definitions, effort = ShoppingAgent.EFFORT) },
             maxTurns = 10,
             // As in the app, a question to the shopper ends the run.
             stopNow = { trace.calls.any { it.first == "ask_shopper" } }

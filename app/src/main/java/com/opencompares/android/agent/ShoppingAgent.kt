@@ -45,6 +45,12 @@ class ListingBook {
 /** The shopping agent's instructions and tools, and how its tool results are written and read. */
 object ShoppingAgent {
 
+    /**
+     * How much the model thinks before each step. Every search makes several steps, so a quicker
+     * step makes the whole answer much quicker; the agent eval checks the answers stay right.
+     */
+    const val EFFORT = "low"
+
     /** Listings per search sent to the agent: what a site shows on its first page or two. */
     const val MAX_LISTINGS = 40
 
@@ -71,6 +77,9 @@ object ShoppingAgent {
           mean very different things ("christmas stuff").
 
         Searching and judging:
+        - Be quick: every step you take keeps the shopper waiting. Make all calls that don't depend on each other
+          in one step: update_list together with every search_site (each item on each site) in your first step,
+          all the product pages you need in one step, then show_results.
         - Search each site that is on with search_site, using a few words a shopper would type ("basmati rice",
           "thermos flask jug"). If the listings miss what was asked, search again with other words (another phrasing,
           the category, without a brand) before deciding a site doesn't have it. Never call an item not found on a

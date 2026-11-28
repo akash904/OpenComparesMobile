@@ -730,7 +730,7 @@ class ShoppingSession(
                     }
                 )
                 lastBatch.clear()
-                chatGpt.turn(ShoppingAgent.INSTRUCTIONS, input, definitions).also {
+                chatGpt.turn(ShoppingAgent.INSTRUCTIONS, input, definitions, effort = ShoppingAgent.EFFORT).also {
                     if (debugLog) Log.d(TAG, "agent turn: ${it.items.joinToString { i -> i.optString("type") + ":" + i.optString("name") + i.optString("arguments").take(2000) }}")
                 }
             },
@@ -1296,8 +1296,8 @@ class ShoppingSession(
             stale.joinToString { (site, at) -> "${driver.siteName(site)} at ${timeOf(at)}" } + "; the app reads the headline site's bill again after your reply if its cart has something in it."
         return " With charges from recent bills: $top." + ageNote +
             if (cheaper != null && pickPlan != null) {
-                " Counting charges, your recommended ${driver.siteName(pick!!)} (about ${formatRupees(pickPlan.total)}) isn't the cheapest: " +
-                    "say so in your reply, or call show_results again with the cheaper choice if the gap is worth it."
+                " Counting charges, your recommended ${driver.siteName(pick!!)} (about ${formatRupees(pickPlan.total)}) isn't the cheapest. " +
+                    "The card shows the cheaper total under its headline; say so in your reply rather than showing the results again."
             } else ""
     }
 

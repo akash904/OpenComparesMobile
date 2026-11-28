@@ -126,7 +126,9 @@ class SiwcClient {
         input: JSONArray,
         instructions: String? = null,
         tools: JSONArray? = null,
-        onDelta: (String) -> Unit = {}
+        onDelta: (String) -> Unit = {},
+        /** How much the model thinks before answering ("low", "medium", "high"); null for the model's default. */
+        effort: String? = null
     ): ResponseTurn = withContext(Dispatchers.IO) {
         val body = JSONObject()
             .put("model", model)
@@ -134,6 +136,7 @@ class SiwcClient {
             .put("store", false)
             .put("stream", true)
         if (instructions != null) body.put("instructions", instructions)
+        if (effort != null) body.put("reasoning", JSONObject().put("effort", effort))
         if (tools != null && tools.length() > 0) {
             body.put("tools", tools)
             body.put("tool_choice", "auto")
