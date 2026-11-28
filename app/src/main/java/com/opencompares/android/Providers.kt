@@ -112,8 +112,8 @@ val MVP_PROVIDERS = listOf(
     Provider(
         key = "zepto",
         displayName = "Zepto",
-        urlTemplate = "https://www.zeptonow.com/search?query={QUERY}",
-        homeUrl = "https://www.zeptonow.com/",
+        urlTemplate = "https://www.zepto.com/search?query={QUERY}",
+        homeUrl = "https://www.zepto.com/",
         defaultZoom = 65,
         cartUrl = "https://www.zepto.com/cart"
     ),
