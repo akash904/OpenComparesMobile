@@ -374,6 +374,11 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
         shopping.emptyAdded(paneDriver(store), cart)
     }
 
+    /** Reads one site's cart again for a bills card, without adding anything. */
+    fun checkCartAgain(store: PaneWebViewStore, cardId: Long, cart: SiteCart) {
+        shopping.checkCartAgain(paneDriver(store), cardId, cart)
+    }
+
     fun keepPlan(store: PaneWebViewStore, comparison: CartComparison) {
         fullScreenPane = null
         shopping.keepPlan(paneDriver(store), comparison)

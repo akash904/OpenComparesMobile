@@ -1653,15 +1653,93 @@ class ShoppingSession(
             items = added,
             bill = bill,
             itemsBefore = before,
-            problem = when {
-                added.all { it.problem == LOGIN_PROBLEM } -> "$name wants you to log in before it lets you add to its cart."
-                added.all { it.problem == LOCATION_PROBLEM } -> "$name wants a delivery address first. Set it with Set up in Your sites."
-                !anyAdded -> "Nothing could be added to $name's cart."
-                emptied -> "$name's cart came up empty: as a guest it can drop items when it asks you to log in. Log in on $name to use its cart."
-                bill == null -> "Couldn't read the bill on $name's cart page."
-                else -> null
-            }
+            problem = cartProblem(name, added, bill, emptied)
         )
+    }
+
+    /** What's wrong with a site's cart after a fill or a fresh look at it, in words, or null. */
+    private fun cartProblem(name: String, added: List<AddedItem>, bill: Bill?, emptied: Boolean): String? = when {
+        added.all { it.problem == LOGIN_PROBLEM } -> "$name wants you to log in before it lets you add to its cart."
+        added.all { it.problem == LOCATION_PROBLEM } -> "$name wants a delivery address first. Set it with Set up in Your sites."
+        added.none { it.inCart > 0 } -> "Nothing could be added to $name's cart."
+        emptied -> "$name's cart came up empty: as a guest it can drop items when it asks you to log in. Log in on $name to use its cart."
+        bill == null -> "Couldn't read the bill on $name's cart page."
+        else -> null
+    }
+
+    /**
+     * Looks at a site's cart again after a fill that couldn't read its bill or tell what went
+     * in, which happens when the app was out of sight: counts what the cart page holds of each
+     * item and reads the bill. The card in [entryId] then shows the cart as it is now. Adds and
+     * removes nothing.
+     */
+    fun checkCartAgain(driver: PaneDriver, entryId: Long, cart: SiteCart) {
+        if (work != ShoppingWork.Idle) return
+        val site = cart.providerKey
+        val name = driver.siteName(site)
+        job = scope.launch {
+            try {
+                work = ShoppingWork.Carting(name, "checking the cart", 0, 0)
+                driver.showAllPanes()
+                val (fresh, read) = lockOf(site).withLock {
+                    siteActivity[site] = SiteActivity("Checking the cart", SiteActivity.State.Working)
+                    val present = inCartNow(driver, site, cart.items.map { it.offer })
+                    // Each item as the page shows it now; one the page doesn't show stays as it was.
+                    val items = cart.items.map { a ->
+                        val have = present?.get(a.offer) ?: return@map a
+                        a.copy(
+                            inCart = have,
+                            problem = when {
+                                have >= a.wanted -> null
+                                a.problem != null -> a.problem
+                                have == 0 -> "Not in the cart."
+                                else -> "Only $have of ${a.wanted} in the cart."
+                            }
+                        )
+                    }
+                    work = ShoppingWork.Carting(name, "reading the bill", 0, 0)
+                    val read = readBill(driver, site, items.filter { it.inCart > 0 }.map { it.offer })
+                    val bill = read?.bill
+                    val onPage = if (bill != null) unitsOnPage(driver, site) else null
+                    val before = onPage?.let { (it - items.sumOf { a -> a.addedByApp }).coerceAtLeast(0) } ?: cart.itemsBefore
+                    SiteCart(site, items, bill, before, cartProblem(name, items, bill, read?.empty == true)) to read
+                }
+                siteActivity[site] = filled(fresh)
+                // Units the first look missed were the app's own adds, so they count as its.
+                owned = CartSync.afterFill(owned, listOf(fresh.copy(items = fresh.items.zip(cart.items) { now, was -> now.copy(before = was.inCart) })))
+                cart.items.zip(fresh.items).filter { (was, now) -> now.inCart < was.inCart }.forEach { (was, now) ->
+                    owned = CartSync.afterRemoval(owned, site, was.offer.name, was.inCart - now.inCart)
+                }
+                forgetSite(site)
+                val index = entries.indexOfFirst { it.id == entryId }
+                val card = entries.getOrNull(index) as? ChatEntry.CartCard
+                if (card != null) {
+                    val updated = CartComparison(card.comparison.carts.map { if (it.providerKey == site) fresh else it }, card.comparison.result)
+                    entries[index] = card.copy(comparison = updated)
+                    if (lastComparison === card.comparison) lastComparison = updated
+                }
+                val units = fresh.items.sumOf { it.inCart }
+                add {
+                    ChatEntry.FromAssistant(
+                        it,
+                        when {
+                            fresh.bill != null -> "Checked $name's cart again: ${fresh.items.count { a -> a.inCart > 0 }} of ${fresh.items.size} " +
+                                "items in it, ${formatRupees(fresh.bill.toPay)} to pay."
+                            read?.empty == true -> "Checked $name's cart again: it's empty."
+                            units > 0 -> "Checked $name's cart again: $units item${if (units == 1) "" else "s"} from your list in it, but its bill still couldn't be read. Open its cart to see it."
+                            else -> "Checked $name's cart again, but couldn't read it. Open its cart to see it."
+                        },
+                        isError = fresh.bill == null && read?.empty != true
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                fail(e)
+            } finally {
+                work = ShoppingWork.Idle
+            }
+        }
     }
 
     /** Takes out only what the app put in a site's cart; anything the shopper had stays. */

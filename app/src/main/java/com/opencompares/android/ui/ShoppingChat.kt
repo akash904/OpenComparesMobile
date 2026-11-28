@@ -105,6 +105,8 @@ fun ShoppingChat(
     onEmptyAdded: (SiteCart) -> Unit,
     /** Leaves each cart with only its part of a split order. */
     onKeepPlan: (CartComparison) -> Unit,
+    /** Looks at one site's cart on a bills card again, as it is now; adds nothing. */
+    onCheckCartAgain: (cardId: Long, SiteCart) -> Unit,
     /** The sites that are on, for the examples offered before the first message. */
     siteKeys: List<String>,
     /** Asks to empty these sites' carts completely. */
@@ -302,7 +304,8 @@ fun ShoppingChat(
                             onEmptyCarts = onEmptyCarts,
                             takenOut = { it in session.takenOut },
                             // Only the newest bills can be split; older carts may have changed since.
-                            onKeepPlan = if (entry.id == lastCartId && work == ShoppingWork.Idle) onKeepPlan else null
+                            onKeepPlan = if (entry.id == lastCartId && work == ShoppingWork.Idle) onKeepPlan else null,
+                            onCheckAgain = { cart -> onCheckCartAgain(entry.id, cart) }
                         )
                     }
                 }

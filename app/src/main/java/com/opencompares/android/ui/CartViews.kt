@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,12 +17,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -230,7 +233,9 @@ fun CartCard(
     onEmptyCarts: (List<String>) -> Unit,
     takenOut: (SiteCart) -> Boolean = { false },
     /** Leaves each cart with only its part of a split order; null on older cards, whose carts may have changed. */
-    onKeepPlan: ((CartComparison) -> Unit)? = null
+    onKeepPlan: ((CartComparison) -> Unit)? = null,
+    /** Looks at a cart again whose bill couldn't be read or whose items didn't all show as added. */
+    onCheckAgain: ((SiteCart) -> Unit)? = null
 ) {
     Column(
         Modifier
@@ -329,7 +334,7 @@ fun CartCard(
             Spacer(Modifier.height(6.dp))
             SiteBill(
                 cart, siteName(cart.providerKey), isBest = cart == best, busy = busy, takenOut = takenOut(cart),
-                onOpenCart = onOpenCart, onEmptyAdded = onEmptyAdded
+                onOpenCart = onOpenCart, onEmptyAdded = onEmptyAdded, onCheckAgain = onCheckAgain
             )
         }
         Spacer(Modifier.height(6.dp))
@@ -349,7 +354,8 @@ private fun SiteBill(
     busy: Boolean,
     takenOut: Boolean,
     onOpenCart: (String) -> Unit,
-    onEmptyAdded: (SiteCart) -> Unit
+    onEmptyAdded: (SiteCart) -> Unit,
+    onCheckAgain: ((SiteCart) -> Unit)?
 ) {
     var open by rememberSaveable(cart.providerKey) { mutableStateOf(false) }
     Row(
@@ -384,6 +390,14 @@ private fun SiteBill(
         Text("${it.item.name}: ${it.problem}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     }
     cart.problem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+    // A fill while the app was out of sight often adds the items but can't read them back.
+    if (onCheckAgain != null && (cart.bill == null || cart.items.any { !it.complete })) {
+        OutlinedButton(onClick = { onCheckAgain(cart) }, enabled = !busy, modifier = Modifier.padding(top = 4.dp)) {
+            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Check again")
+        }
+    }
     if (!open) return
     val bill = cart.bill
     if (bill != null) {
