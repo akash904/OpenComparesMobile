@@ -340,7 +340,7 @@ class ShoppingSession(
         driver.showAllPanes()
         try {
             val now = System.currentTimeMillis()
-            pageCache.values.removeAll { now - it.atMillis > CACHE_MS }
+            pageCache.values.removeAll { now - it.atMillis > if (it.page.needsLogin || it.page.needsLocation) WALL_CACHE_MS else CACHE_MS }
             // Only items with a site lacking fresh results are searched; the rest reuse them.
             val toSearch = items.filter { item -> sites.any { pageCache[cacheKey(it, item.search)] == null } }
             val searches = items.map { item ->
@@ -353,9 +353,11 @@ class ShoppingSession(
                             async { key to searchSite(driver, key, item.search).also { siteActivity[key] = searched(it) } }
                         }.awaitAll()
                     }
-                    // A login wall is not a result worth keeping; try that site again next time.
+                    // A login or address wall is kept too, though not for long, so a change to the list
+                    // doesn't search that site again for every unchanged item. Logging in or setting
+                    // the address clears it (forgetSite).
                     fetched.forEach { (key, page) ->
-                        if (page != null && !page.needsLogin && !page.needsLocation) pageCache[cacheKey(key, item.search)] = CachedPage(page, System.currentTimeMillis())
+                        if (page != null) pageCache[cacheKey(key, item.search)] = CachedPage(page, System.currentTimeMillis())
                     }
                     val fresh = fetched.toMap()
                     ItemSearch(item, sites.mapNotNull { key -> fresh[key] ?: pageCache[cacheKey(key, item.search)]?.page })
@@ -1023,5 +1025,7 @@ class ShoppingSession(
         private const val BILL_SCRIPT = "bill_reader.js"
         /** Prices on quick-commerce sites change often; older results are searched again. */
         private const val CACHE_MS = 20 * 60 * 1000L
+        /** A login or address wall may be gone by then, e.g. Instamart's, which comes and goes. */
+        private const val WALL_CACHE_MS = 10 * 60 * 1000L
     }
 }
