@@ -419,7 +419,7 @@ class ShoppingSession(
             )
             lastBatch.clear()
             chatGpt.turn(ShoppingAgent.INSTRUCTIONS, input, definitions).also {
-                if (debugLog) Log.d(TAG, "agent turn: ${it.items.joinToString { i -> i.optString("type") + ":" + i.optString("name") + i.optString("arguments").take(300) }}")
+                if (debugLog) Log.d(TAG, "agent turn: ${it.items.joinToString { i -> i.optString("type") + ":" + i.optString("name") + i.optString("arguments").take(2000) }}")
             }
         })
         val result = loop.run(agentInput) { step ->

@@ -65,15 +65,18 @@ object ShoppingAgent {
           mins" is Amazon Now, which this app can't put in the Amazon.in cart: prefer another.
         - When names don't settle something that matters (shape, capacity, material, broken or whole grain), or the
           shopper asks which is best, open the likeliest few with product_details and read them: at most about 6
-          product pages per item.
+          product pages per item. After searching a site again with other words, read the likeliest of those new
+          listings too before judging that site.
         - Then call show_results with the whole list: for each item, the best listing on each site (one per site at
           most) with a short reason. When a site has the right kind of product but you couldn't confirm a detail
           the shopper asked for (a grip sole, a shape, a material), still pick its closest one and say in the reason
           what isn't confirmed, so they can compare; leave a site out only when nothing there is the kind of product
-          asked for, or it plainly breaks what they ruled out; then up to 3 alternatives, other listings that also
-          fit well, from any site including the same one, best first, each with a reason (a bigger pack, a cheaper
-          brand, better rated); and a note on how they compare. Never list a listing that doesn't fit as an
-          alternative.
+          asked for, or it plainly breaks what they ruled out; then alternatives, other listings that also fit well,
+          each with a reason (a bigger pack, a cheaper brand, better rated): up to 2 from each site, 4 in all, best
+          first. Give every site that has more of the right kind of product at least one, rather than filling the
+          list from one site; as with picks, one whose key detail you couldn't confirm may go in, saying so in its
+          reason. An alternative may be on the same site as a pick. Then a note on how they compare. Never list a
+          listing that plainly doesn't fit or breaks what they ruled out.
         - After show_results, reply in 2 to 4 short sentences: what you picked and why, the close alternatives, and
           anything to check. Plain text, no markdown. Refer to products by name, not by id.
         - Prices and facts come only from tool results. Never invent listings, ids or prices.
@@ -116,7 +119,7 @@ object ShoppingAgent {
             "count" to JSONObject().put("type", "integer").put("description", "How many of those units, usually 1"),
             "picks" to JSONObject().put("type", "array").put("items", pick).put("description", "The best listing on each site, at most one per site"),
             "alternatives" to JSONObject().put("type", "array").put("items", pick)
-                .put("description", "Up to 3 other listings that also fit well, from any site, best first; not the picks"),
+                .put("description", "Other listings that also fit well, best first: up to 2 from each site and 4 in all, every site with good ones included; not the picks"),
             "note" to string("How the picks compare, or what to check; may be empty")
         )
         schema("items" to JSONObject().put("type", "array").put("items", item))
@@ -168,8 +171,9 @@ object ShoppingAgent {
         val alternatives: List<Pair<Listing, String>> = emptyList()
     )
 
-    /** Alternatives shown per item at most. */
-    const val MAX_ALTERNATIVES = 3
+    /** Alternatives shown per item at most, and from any one site. */
+    const val MAX_ALTERNATIVES = 4
+    const val MAX_ALTERNATIVES_PER_SITE = 2
 
     /**
      * Reads show_results. Unknown ids are dropped, as is a second pick on the same site; items
@@ -201,6 +205,8 @@ object ShoppingAgent {
                 val p = others.optJSONObject(j) ?: continue
                 val listing = book[p.optString("id")] ?: continue
                 if (picks.any { it.first.id == listing.id } || alternatives.any { it.first.id == listing.id }) continue
+                // So one site can't fill the shortlist.
+                if (alternatives.count { it.first.site == listing.site } >= MAX_ALTERNATIVES_PER_SITE) continue
                 alternatives += listing to p.optString("reason").trim().take(120)
             }
             Chosen(WantedItem(name, search, want, count, id), picks, o.optString("note").trim().take(300).ifEmpty { null }, alternatives)
