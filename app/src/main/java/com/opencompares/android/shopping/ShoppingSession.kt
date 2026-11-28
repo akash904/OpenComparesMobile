@@ -73,10 +73,10 @@ sealed interface ShoppingWork {
 }
 
 /**
- * Auto mode: after a message changes the list, search, fill every site's cart and read the
- * bills in one go. [emptyFirst] empties those carts before filling them.
+ * Auto mode: after a message changes the list (or asks to search or fill the carts), search,
+ * fill every site's cart and read the bills in one go. [emptyFirst] empties those carts first.
  */
-class AutoRun(val driver: PaneDriver, val emptyFirst: Boolean)
+class AutoRun(val emptyFirst: Boolean)
 
 /** Lets a shopping run search in the marketplace panes. */
 interface PaneDriver {
@@ -94,12 +94,15 @@ interface PaneDriver {
     fun cartUrl(key: String): String?
     /** Items already in the site's cart, read fresh from its page; null if unknown. */
     suspend fun cartCount(key: String): Int?
+    /** Puts every pane on screen (under the chat): pages only load and draw there. */
+    fun showAllPanes()
 }
 
 /**
- * The shopping chat: turns the shopper's messages into a list with ChatGPT, searches every
- * site for each item in its pane, and has ChatGPT say which listing is the item on each site.
- * Pack counts and totals are worked out here from the prices read off the pages.
+ * The shopping chat: ChatGPT answers the shopper's messages in the context of the chat, keeps
+ * the list, and says what to do next; the app searches every site for each item in its pane,
+ * has ChatGPT say which listing is the item on each site, and fills the carts. Pack counts and
+ * totals are worked out here from the prices read off the pages.
  */
 class ShoppingSession(
     private val scope: CoroutineScope,
@@ -120,6 +123,20 @@ class ShoppingSession(
     /** True once any item has prices, so the next run only redoes what changed. */
     var hasResults by mutableStateOf(false)
         private set
+
+    /**
+     * Prices the assistant was asked to put in the carts. The chat asks the shopper which
+     * sites, as the fill button does, and calls [fillRequestShown].
+     */
+    var fillRequest by mutableStateOf<BasketResult?>(null)
+        private set
+
+    fun fillRequestShown() {
+        fillRequest = null
+    }
+
+    /** The latest search's prices, which ChatGPT sees with each message. */
+    private var lastResult: BasketResult? = null
 
     private var nextId = 0L
     private var nextItemId = 1
@@ -146,16 +163,20 @@ class ShoppingSession(
         add { ChatEntry.FromAssistant(it, GREETING) }
     }
 
-    /** Has ChatGPT update the list from [message]; with [auto], goes on to fill the carts. */
-    fun send(message: String, auto: AutoRun? = null) {
+    /**
+     * Has ChatGPT answer [message] in the context of the chat and update the list, then does
+     * what it asked for: search, show the list, or fill the carts (after the shopper confirms
+     * the sites). With [auto], a changed list, a search or a fill goes on to filled carts.
+     */
+    fun send(message: String, driver: PaneDriver, auto: AutoRun? = null) {
         val text = message.trim()
         if (text.isEmpty() || work != ShoppingWork.Idle) return
         add { ChatEntry.FromUser(it, text) }
         work = ShoppingWork.Thinking
         job = scope.launch {
             try {
-                // A question or a reply that leaves the list as it was needs no new carts.
-                if (updateList(text) && list.isNotEmpty() && auto != null) runAuto(auto)
+                val (changed, action) = converse(text, driver)
+                act(driver, action, changed, auto)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -166,27 +187,55 @@ class ShoppingSession(
         }
     }
 
-    /** Returns true if the list changed. */
-    private suspend fun updateList(text: String): Boolean {
-        val reply = chatGpt.ask(ShoppingListPrompts.INSTRUCTIONS, ShoppingListPrompts.input(text, list))
-        if (debugLog) Log.d(TAG, "list reply: $reply")
-        val update = ShoppingListPrompts.parse(reply)
-        val (items, next) = ListDiff.assignIds(list, update.items, nextItemId)
+    /** Has ChatGPT answer [text] and applies its list. Returns whether the list changed, and its action. */
+    private suspend fun converse(text: String, driver: PaneDriver): Pair<Boolean, AssistantAction> {
+        // Skips the greeting, and the message itself, which goes last on its own.
+        val history = AssistantPrompts.history(entries.drop(1).dropLast(1), driver::siteName)
+        val prices = lastResult?.let { result ->
+            AssistantPrompts.prices(result, driver::siteName) { item, site ->
+                pageCache[cacheKey(site, item.search)]?.page?.offers.orEmpty()
+            }
+        }
+        val reply = chatGpt.ask(AssistantPrompts.INSTRUCTIONS, AssistantPrompts.input(text, list, history, prices))
+        if (debugLog) Log.d(TAG, "assistant reply: $reply")
+        val turn = AssistantPrompts.parse(reply)
+        turn.reply?.let { r -> add { ChatEntry.FromAssistant(it, r) } }
+        val updated = turn.items ?: return false to turn.action
+        val (items, next) = ListDiff.assignIds(list, updated, nextItemId)
         nextItemId = next
         val diff = ListDiff.between(list, items)
-        update.reply?.let { r -> add { ChatEntry.FromAssistant(it, r) } }
         val changed = !diff.isEmpty && items.isNotEmpty()
         if (changed) add { ChatEntry.ListCard(it, items, diff.takeIf { list.isNotEmpty() }) }
         list = items
-        return changed
+        return changed to turn.action
+    }
+
+    /** Does what ChatGPT asked for after a message. */
+    private suspend fun act(driver: PaneDriver, action: AssistantAction, changed: Boolean, auto: AutoRun?) {
+        if (list.isEmpty()) return
+        // A question or a reply that leaves the list as it was needs no new carts.
+        if (auto != null && (changed || action == AssistantAction.Search || action == AssistantAction.FillCarts)) {
+            runAuto(driver, auto)
+            return
+        }
+        when (action) {
+            AssistantAction.None -> Unit
+            // A changed list was just shown.
+            AssistantAction.ShowList -> if (!changed) add { ChatEntry.ListCard(it, list) }
+            AssistantAction.Search -> searchAll(driver)
+            AssistantAction.FillCarts -> {
+                // Prices for the list as it is now, searched afresh if it changed since.
+                val result = lastResult?.takeIf { r -> r.items.map { it.item } == list } ?: searchAll(driver)
+                if (result != null) fillRequest = result
+            }
+        }
     }
 
     /**
-     * Auto mode after the list changed: searches every site, then fills each site that has
-     * any of the items and reads its bill, without asking in between. Nothing is ordered.
+     * Auto mode: searches every site, then fills each site that has any of the items and
+     * reads its bill, without asking in between. Nothing is ordered.
      */
-    private suspend fun runAuto(auto: AutoRun) {
-        val driver = auto.driver
+    private suspend fun runAuto(driver: PaneDriver, auto: AutoRun) {
         val result = searchAll(driver) ?: return
         val sites = result.sites.filter { it.found.isNotEmpty() }.map { it.providerKey }
         if (sites.isEmpty()) {
@@ -226,6 +275,7 @@ class ShoppingSession(
             add { ChatEntry.FromAssistant(it, "No marketplaces are turned on. Pick some in the sites view first.", isError = true) }
             return null
         }
+        driver.showAllPanes()
         try {
             val now = System.currentTimeMillis()
             pageCache.values.removeAll { now - it.atMillis > CACHE_MS }
@@ -272,6 +322,7 @@ class ShoppingSession(
                 )
             }
             hasResults = true
+            lastResult = result
             return result
         } catch (e: CancellationException) {
             add { ChatEntry.FromAssistant(it, "Stopped.") }
@@ -300,6 +351,8 @@ class ShoppingSession(
         entries.clear()
         list = emptyList()
         hasResults = false
+        lastResult = null
+        fillRequest = null
         nextItemId = 1
         owned = emptyList()
         work = ShoppingWork.Idle

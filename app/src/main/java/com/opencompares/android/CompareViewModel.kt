@@ -335,14 +335,12 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
         saveSettings(current.copy(autoMode = on, autoEmptyFirst = emptyFirst))
     }
 
-    /** Sends a chat message; in auto mode a changed list goes on to filled carts and real totals. */
+    /**
+     * Sends a chat message. The assistant may go on to search or fill the carts; in auto mode
+     * a changed list goes on to filled carts and real totals.
+     */
     fun sendShopping(store: PaneWebViewStore, text: String) {
-        val auto = if (autoMode) {
-            // Every pane must be on screen (under the chat) to load and render its pages.
-            fullScreenPane = null
-            AutoRun(paneDriver(store), autoEmptyFirst)
-        } else null
-        shopping.send(text, auto)
+        shopping.send(text, paneDriver(store), if (autoMode) AutoRun(autoEmptyFirst) else null)
     }
 
     /** Searches every visible pane for each item on the shopping list. */
@@ -402,6 +400,10 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
         override fun loads(key: String) = panes[key]?.loads ?: 0
 
         override fun view(key: String) = store.view(key)
+
+        override fun showAllPanes() {
+            fullScreenPane = null
+        }
     }
 
     /**

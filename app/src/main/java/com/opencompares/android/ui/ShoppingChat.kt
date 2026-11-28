@@ -99,6 +99,13 @@ fun ShoppingChat(
     val lastResultId = session.entries.lastOrNull { it is ChatEntry.ResultCard }?.id
     // The result whose carts the shopper is about to fill, while the confirm dialog is open.
     var confirming by remember { mutableStateOf<BasketResult?>(null) }
+    // The assistant was asked to fill the carts: ask which sites, as the button does.
+    LaunchedEffect(session.fillRequest) {
+        session.fillRequest?.let { result ->
+            confirming = result
+            session.fillRequestShown()
+        }
+    }
     confirming?.let { result ->
         CartConfirmDialog(
             result = result,

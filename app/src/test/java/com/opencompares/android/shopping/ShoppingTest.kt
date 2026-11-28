@@ -20,7 +20,7 @@ class ShoppingTest {
 
     @Test
     fun listReplyParses() {
-        val update = ShoppingListPrompts.parse(
+        val update = AssistantPrompts.parse(
             """```json
             {"reply":"Got it.","items":[
               {"name":"Amul Taaza toned milk","search":"amul taaza milk","want":"1 l","count":2},
@@ -32,11 +32,13 @@ class ShoppingTest {
             ```"""
         )
         assertEquals("Got it.", update.reply)
-        assertEquals(listOf("Amul Taaza toned milk", "Eggs", "Maggi"), update.items.map { it.name })
-        assertEquals(1, update.items[1].count) // counts below 1 become 1
-        assertNull(update.items[2].want)
-        assertEquals("1 l × 2", update.items[0].amountText)
-        assertEquals(Quantity(2000.0, Quantity.BaseUnit.MILLILITRE), update.items[0].wantedTotal)
+        val items = update.items!!
+        assertEquals(listOf("Amul Taaza toned milk", "Eggs", "Maggi"), items.map { it.name })
+        assertEquals(1, items[1].count) // counts below 1 become 1
+        assertNull(items[2].want)
+        assertEquals("1 l × 2", items[0].amountText)
+        assertEquals(Quantity(2000.0, Quantity.BaseUnit.MILLILITRE), items[0].wantedTotal)
+        assertEquals(AssistantAction.None, update.action) // no action given
     }
 
     @Test
@@ -47,14 +49,14 @@ class ShoppingTest {
             WantedItem("Papaya", "papaya", null, 1, id = 3)
         )
         // "use the MTR mix instead, make potatoes 2 kg, drop the papaya, and add bread"
-        val reply = ShoppingListPrompts.parse(
+        val reply = AssistantPrompts.parse(
             """{"reply":"Done.","items":[
               {"id":1,"name":"Potatoes","search":"potato","want":"1 kg","count":2},
               {"id":2,"name":"MTR Rava Idli Mix","search":"mtr rava idli mix","want":null,"count":1},
               {"id":null,"name":"Bread","search":"bread","want":null,"count":1}
             ]}"""
         )
-        val (after, next) = ListDiff.assignIds(before, reply.items, nextId = 4)
+        val (after, next) = ListDiff.assignIds(before, reply.items!!, nextId = 4)
         assertEquals(listOf(1, 2, 4), after.map { it.id })
         assertEquals(5, next)
 
@@ -82,9 +84,66 @@ class ShoppingTest {
 
     @Test
     fun theCurrentListIsSentBack() {
-        val input = ShoppingListPrompts.input("add bread", listOf(WantedItem("Milk", "milk", "1 l", 2)))
+        val input = AssistantPrompts.input("add bread", listOf(WantedItem("Milk", "milk", "1 l", 2)), emptyList(), null)
         assertTrue(input.contains(""""name":"Milk""""))
         assertTrue(input.endsWith("Shopper says: add bread"))
+        assertFalse(input.contains("Conversation so far"))
+    }
+
+    @Test
+    fun aReplyCanLeaveTheListAloneAndAskForAnAction() {
+        val search = AssistantPrompts.parse("""{"reply":"Looking now.","items":null,"action":"search"}""")
+        assertNull(search.items)
+        assertEquals(AssistantAction.Search, search.action)
+        // No items at all is the same as null; actions are read loosely, unknown ones do nothing.
+        assertEquals(AssistantAction.FillCarts, AssistantPrompts.parse("""{"reply":"Sure.","action":" Fill_Carts "}""").action)
+        assertNull(AssistantPrompts.parse("""{"reply":"Sure.","action":"fill_carts"}""").items)
+        assertEquals(AssistantAction.None, AssistantPrompts.parse("""{"reply":"Hm.","items":null,"action":"checkout"}""").action)
+        // An empty list is a list: the shopper removed everything.
+        assertEquals(emptyList<WantedItem>(), AssistantPrompts.parse("""{"reply":"Cleared.","items":[]}""").items)
+    }
+
+    @Test
+    fun theConversationIsSentWithEachMessage() {
+        val entries = listOf(
+            ChatEntry.FromUser(1, "which play mat is best for babies"),
+            ChatEntry.FromAssistant(2, "A firm 8 mm foam mat with no small parts."),
+            ChatEntry.ListCard(3, listOf(WantedItem("Baby play mat", "baby play mat", null, 1))),
+            ChatEntry.FromAssistant(4, "Blinkit didn't load.", isError = true)
+        )
+        val history = AssistantPrompts.history(entries) { names.getValue(it) }
+        assertEquals(
+            listOf(
+                "Shopper: which play mat is best for babies",
+                "You: A firm 8 mm foam mat with no small parts.",
+                "App: showed the list (Baby play mat)",
+                "App: Blinkit didn't load."
+            ),
+            history
+        )
+        val input = AssistantPrompts.input("please look for that", emptyList(), history, null)
+        assertTrue(input.startsWith("Conversation so far:\nShopper: which play mat"))
+        assertTrue(input.endsWith("Shopper says: please look for that"))
+        // Only the latest entries go along.
+        val many = (1..40).map { ChatEntry.FromUser(it.toLong(), "message $it") }
+        assertEquals("Shopper: message 40", AssistantPrompts.history(many) { it }.last())
+        assertEquals(AssistantPrompts.HISTORY_ENTRIES, AssistantPrompts.history(many) { it }.size)
+    }
+
+    @Test
+    fun thePricesFoundAreSentToAdviseFrom() {
+        val m = MatchParser.parse("""{"items":[{"item":1,"ids":["1a1","1b1"]}]}""", prompt())
+        val result = BasketResult.from(searches, m, listOf("blinkit", "zepto"))
+        val others = searches.associate { it.item to it.pages.associate { p -> p.providerKey to p.offers } }
+        val text = AssistantPrompts.prices(result, { names.getValue(it) }) { item, site -> others[item]?.get(site).orEmpty() }
+        // Milk: the picked listing on each site, with what else the site listed (in stock only).
+        assertTrue(text, text.contains("Item 1: Amul Taaza milk, wanted 1 l"))
+        assertTrue(text, text.contains("Blinkit: \"Amul Taaza Toned Milk\" 2 × 500 ml, ₹62; also listed: \"Amul Gold\" 500 ml ₹38"))
+        assertTrue(text, text.contains("Zepto: \"Amul Taaza Toned Fresh Milk\" 1 l, ₹56"))
+        assertFalse(text, text.contains("Sold out milk"))
+        // Eggs matched nowhere.
+        assertTrue(text, text.contains("Item 2: Eggs, wanted 6 pcs\n  found on no site"))
+        assertTrue(text, text.contains("Found nowhere: Eggs"))
     }
 
     @Test
