@@ -87,7 +87,9 @@ sealed interface ChatEntry {
         /** Sites whose delivery address may not be the shopper's, in words. */
         val warnings: List<String> = emptyList(),
         /** Says which items reused earlier results instead of being searched again. */
-        val reusedNote: String? = null
+        val reusedNote: String? = null,
+        /** A first look by name and size while the agent checks: no buttons, replaced by its card. */
+        val draft: Boolean = false
     ) : ChatEntry
 
     /** Carts the app filled, with each site's real bill. */
@@ -729,6 +731,12 @@ class ShoppingSession(
                         else -> "Deciding the next step…"
                     }
                 )
+                // The searches are back: show what they found while the agent checks.
+                if ("search_site" in lastBatch && !run.drafted && run.shown == null) showFirstLook(driver, run)
+                // Under the sites, only the progress line shows: it carries the first look too.
+                run.firstLook?.takeIf { run.shown == null }?.let { look ->
+                    (work as? ShoppingWork.Acting)?.let { work = ShoppingWork.Acting(it.text + "\n" + look) }
+                }
                 lastBatch.clear()
                 chatGpt.turn(ShoppingAgent.INSTRUCTIONS, input, definitions, effort = ShoppingAgent.EFFORT).also {
                     if (debugLog) Log.d(TAG, "agent turn: ${it.items.joinToString { i -> i.optString("type") + ":" + i.optString("name") + i.optString("arguments").take(2000) }}")
@@ -807,6 +815,25 @@ class ShoppingSession(
         var photoCount = 0
         /** The question it asked the shopper, and the answers to offer; ends the run. */
         var question: Pair<String, List<String>>? = null
+        /** Every page its searches read, by site key, for the first look. */
+        val pages = mutableListOf<Pair<String, PageOffers>>()
+        /** True once the first look was shown (or had nothing to show). */
+        var drafted = false
+        /** The first look in a few words, for the progress line while the agent checks. */
+        var firstLook: String? = null
+    }
+
+    /**
+     * Once the searches are back and before the agent's card: each item's cheapest listing by
+     * name and size on each site, as a card marked "first look", which the agent's card replaces.
+     */
+    private fun showFirstLook(driver: PaneDriver, run: AgentRun) {
+        run.drafted = true
+        val result = FirstLook.result(list, run.pages, driver.siteKeys) ?: return
+        run.firstLook = result.bestSingleSite?.let { "First look: ${driver.siteName(it.providerKey)} ${formatRupees(it.subtotal)}, not checked yet" }
+        shownCard?.let { old -> entries.removeAll { it.id == old } }
+        shownCard = nextId
+        add { ChatEntry.ResultCard(it, result, run.walls.map(driver::siteName), emptyList(), draft = true) }
     }
 
     /** update_list: the list as the agent now has it, shown as the list card with what changed. */
@@ -1078,7 +1105,7 @@ class ShoppingSession(
     private fun appEvents(siteName: (String) -> String): String = entries.dropLast(1).filter { it.id > agentSeen }.mapNotNull { entry ->
         when (entry) {
             is ChatEntry.FromAssistant -> if (entry.usageLimit) null else "App: " + entry.text.take(EVENT_CHARS)
-            is ChatEntry.ResultCard -> "App: showed a new prices card (it is the prices in the state)."
+            is ChatEntry.ResultCard -> if (entry.draft) null else "App: showed a new prices card (it is the prices in the state)."
             is ChatEntry.CartCard -> "App: filled carts and read their bills (they are the carts in the state)."
             is ChatEntry.FromUser -> "Shopper: " + entry.text.take(EVENT_CHARS)
             is ChatEntry.ListCard -> null
@@ -1100,7 +1127,7 @@ class ShoppingSession(
         "look_at" -> runCatching { JSONObject(step.output).optJSONArray("shown")?.length() }.getOrNull()
             ?.let { n -> if (n == 0) "No photos found" else "Looked at $n photo${if (n == 1) "" else "s"}" }
         "read_cart" -> "Read ${step.args.optString("site")}'s cart"
-        "open_site_for_login" -> "Opened ${step.args.optString("site")} for you"
+        "open_site_for_login" -> "Offered a login button for ${step.args.optString("site")}"
         "apply_plan" -> when (runCatching { JSONObject(step.output).optString("status") }.getOrNull()) {
             "filled" -> "Filled the carts and read the bills"
             "done" -> "Changed the carts"
@@ -1167,6 +1194,7 @@ class ShoppingSession(
             }
         }
         if (page?.needsLogin == true || page?.needsLocation == true) walls += key
+        page?.let { run.pages += key to it }
         return ShoppingAgent.listings(driver.siteName(key), query, page, key, book)
     }
 
@@ -2800,8 +2828,10 @@ class ShoppingSession(
 
     private fun settled(a: PageOffers, b: PageOffers): Boolean =
         a.needsLogin && b.needsLogin || a.needsLocation && b.needsLocation ||
-            a.offers.isNotEmpty() && a.offers.size == b.offers.size &&
-            a.offers.take(3).map { it.name } == b.offers.take(3).map { it.name }
+            a.offers.isNotEmpty() && a.offers.take(3).map { it.name } == b.offers.take(3).map { it.name } &&
+            // A list that keeps growing at the bottom as it draws is ready once its top stays put
+            // and there are plenty of results.
+            (a.offers.size == b.offers.size || minOf(a.offers.size, b.offers.size) >= SETTLED_ENOUGH)
 
     private fun fail(e: Exception) {
         val message = when (e) {
@@ -2837,6 +2867,8 @@ class ShoppingSession(
         private const val PANE_POLL_MS = 200L
         private const val READ_INTERVAL_MS = 1_500L
         private const val MAX_READS = 8
+        /** Results enough for a search page whose top stays put to count as ready while more still draw. */
+        private const val SETTLED_ENOUGH = 12
         /** The agent's product-page script, and how often it reads a page that is still drawing. */
         private const val DETAILS_SCRIPT = "product_details.js"
         private const val DETAILS_READS = 6

@@ -138,11 +138,12 @@ fun ShoppingChat(
 ) {
     val listState = rememberLazyListState()
     val work = session.work
-    val lastResultId = session.entries.lastOrNull { it is ChatEntry.ResultCard }?.id
+    // A first look isn't checked: no buttons on it, and carts are never filled from it.
+    val lastResultId = session.entries.lastOrNull { it is ChatEntry.ResultCard && !it.draft }?.id
     val lastCartId = session.entries.lastOrNull { it is ChatEntry.CartCard }?.id
     // The newest prices, if they are for the list as it is now and some site has items: only
     // those can go in the carts.
-    val current = (session.entries.lastOrNull { it is ChatEntry.ResultCard } as? ChatEntry.ResultCard)?.result
+    val current = (session.entries.lastOrNull { it is ChatEntry.ResultCard && !it.draft } as? ChatEntry.ResultCard)?.result
         ?.takeIf { r -> session.list.isNotEmpty() && r.items.map { it.item } == session.list && r.sites.any { it.found.isNotEmpty() } }
     // The result whose carts the shopper is about to fill, while the confirm dialog is open.
     var confirming by remember { mutableStateOf<BasketResult?>(null) }
@@ -309,7 +310,8 @@ fun ShoppingChat(
                                 { confirming = entry.result }
                             } else null,
                             charges = session::chargesFor,
-                            onRecheckFees = if (entry.id == lastResultId && work == ShoppingWork.Idle) onRecheckFees else null
+                            onRecheckFees = if (entry.id == lastResultId && work == ShoppingWork.Idle) onRecheckFees else null,
+                            busy = work != ShoppingWork.Idle
                         )
                         is ChatEntry.CartCard -> CartCard(
                             comparison = entry.comparison,
@@ -733,7 +735,9 @@ private fun ResultCard(
     /** A site's likely charges on an order of so much, from its recent bills; null if none is known. */
     charges: (String, Double) -> FeeEstimate? = { _, _ -> null },
     /** Reads a site's bill again for today's fees; null on older prices, or while busy. */
-    onRecheckFees: ((String) -> Unit)? = null
+    onRecheckFees: ((String) -> Unit)? = null,
+    /** The app is working, as the agent checking a first look. */
+    busy: Boolean = false
 ) {
     val result = entry.result
     // One decision first: where to buy, what it costs, why, what goes in, and one button. The
@@ -742,7 +746,19 @@ private fun ResultCard(
     val withItems = result.sites.count { it.found.isNotEmpty() }
     var open by rememberSaveable(entry.id) { mutableStateOf(false) }
     ChatCard {
-        Headline(result, pick, siteName, charges, onRecheckFees)
+        if (entry.draft) {
+            Text(
+                "First look · " + if (busy) "still checking these" else "not checked",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Hint("The cheapest listing on each site by name and size, straight from the searches. The checked prices replace this.")
+            Spacer(Modifier.height(6.dp))
+            // No "Buy on" headline: a name match can be the wrong product (sugar-free pellets for sugar).
+            pick?.let { Text("Cheapest found so far: ${siteName(it.providerKey)}, ${formatRupees(it.subtotal)}${coverage(it, result)}", style = MaterialTheme.typography.bodyMedium) }
+        } else {
+            Headline(result, pick, siteName, charges, onRecheckFees)
+        }
         entry.warnings.forEach {
             Spacer(Modifier.height(4.dp))
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)

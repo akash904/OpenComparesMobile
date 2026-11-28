@@ -46,7 +46,8 @@ object QuickReplies {
         if (lastUser < 0) return starters(siteKeys).map { QuickReply.Say(it) }
         val since = entries.drop(lastUser + 1)
         val said = since.filterIsInstance<ChatEntry.FromAssistant>().lastOrNull()?.suggestions.orEmpty()
-        val replies = when (val card = since.lastOrNull { it is ChatEntry.ResultCard || it is ChatEntry.CartCard }) {
+        // A first look isn't checked prices: nothing is offered for it.
+        val replies = when (val card = since.lastOrNull { it is ChatEntry.ResultCard && !it.draft || it is ChatEntry.CartCard }) {
             is ChatEntry.CartCard -> afterBills(card.comparison, siteName)
             // What the assistant suggested before the search, less searching again.
             is ChatEntry.ResultCard -> afterPrices(card.result, current) + said.filterNot { SEARCH_AGAIN.containsMatchIn(it) }.map { QuickReply.Say(it) }

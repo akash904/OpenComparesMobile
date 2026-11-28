@@ -151,7 +151,7 @@ object AssistantPrompts {
                 is ChatEntry.FromUser -> "Shopper: ${entry.text.take(LINE_CHARS)}"
                 is ChatEntry.FromAssistant -> (if (entry.isError) "App: " else "You: ") + entry.text.take(LINE_CHARS)
                 is ChatEntry.ListCard -> "App: showed the list (${entry.items.joinToString { it.name }})"
-                is ChatEntry.ResultCard -> "App: showed the prices it found" +
+                is ChatEntry.ResultCard -> if (entry.draft) "App: showed a first look at prices, not checked" else "App: showed the prices it found" +
                     (entry.needLogin.takeIf { it.isNotEmpty() }?.let { "; asked to log in: ${it.joinToString()}" } ?: "")
                 is ChatEntry.CartCard -> "App: filled the carts. " + cartsLine(entry.comparison, siteName)
                 is ChatEntry.CartChanged -> "App: the shopper changed ${siteName(entry.providerKey)}'s cart on the site (${entry.before} → ${entry.now})"
