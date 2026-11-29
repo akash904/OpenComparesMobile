@@ -55,11 +55,17 @@ class ChatGptAccount private constructor(private val appContext: Context) {
      * With [askConsent], a signed-in user is asked again for ChatGPT plan usage they didn't
      * allow before. If that attempt is cancelled or fails, they stay signed in as they were.
      */
-    suspend fun signIn(openBrowser: (url: String) -> Unit, askConsent: Boolean = false) {
+    suspend fun signIn(openBrowser: (url: String) -> Unit, askConsent: Boolean = false, newRegistration: Boolean = false) {
         val existing = withContext(Dispatchers.IO) { store.load() }
         // The host ID must be chosen and saved before the first sign-in and then reused.
-        val base = existing ?: StoredCredentials(hostId = SiwcConfig.newHostId())
-        if (existing == null) withContext(Dispatchers.IO) { store.save(base) }
+        val kept = existing ?: StoredCredentials(hostId = SiwcConfig.newHostId())
+        if (existing == null) withContext(Dispatchers.IO) { store.save(kept) }
+        // A registration is bound to the ChatGPT workspace it was made in, and OpenAI refuses it
+        // for any other ("only available to members of its workspace"). Starting over registers
+        // again from this host, as for adding another account; the old one stays saved until the
+        // new one is issued.
+        val base = if (newRegistration) StoredCredentials(hostId = kept.hostId) else kept
+        val replaced = existing.takeIf { newRegistration }
         // A sign-in that doesn't finish leaves a signed-in user as they were.
         val stayAs = existing?.takeIf { it.isSignedIn }?.toState()
         fun failed(message: String?) {
@@ -126,6 +132,12 @@ class ChatGptAccount private constructor(private val appContext: Context) {
             )
             withContext(Dispatchers.IO) { store.save(creds) }
             _state.value = creds.toState()
+            // The registration this one replaced keeps no session behind.
+            val oldClient = replaced?.clientId
+            val oldRefresh = replaced?.refreshToken
+            if (oldClient != null && oldRefresh != null && oldClient != creds.clientId) {
+                runCatching { client.revoke(oldClient, oldRefresh) }
+            }
         } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
             failed("Sign-in timed out. Please try again.")
         } catch (e: kotlinx.coroutines.CancellationException) {

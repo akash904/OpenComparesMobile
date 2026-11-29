@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
@@ -37,6 +38,19 @@ class ChatGptViewModel(application: Application) : AndroidViewModel(application)
         if (signInJob?.isActive == true) return
         connectionTest = ConnectionTest.Idle
         signInJob = viewModelScope.launch { account.signIn(openBrowser, askConsent) }
+    }
+
+    /**
+     * Stops any sign-in under way and signs in with a new registration, for another account or
+     * workspace than the one this install first registered in.
+     */
+    fun startOver(openBrowser: (String) -> Unit) {
+        connectionTest = ConnectionTest.Idle
+        val previous = signInJob
+        signInJob = viewModelScope.launch {
+            previous?.cancelAndJoin()
+            account.signIn(openBrowser, newRegistration = true)
+        }
     }
 
     fun cancelSignIn() {

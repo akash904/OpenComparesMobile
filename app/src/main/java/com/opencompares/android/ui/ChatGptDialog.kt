@@ -68,6 +68,7 @@ fun ChatGptDialog(viewModel: ChatGptViewModel, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val state by viewModel.state.collectAsStateWithLifecycle()
     val signIn = { askConsent: Boolean -> viewModel.signIn({ url -> openSignInTab(context, url) }, askConsent) }
+    val startOver = { viewModel.startOver { url -> openSignInTab(context, url) } }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
@@ -86,8 +87,8 @@ fun ChatGptDialog(viewModel: ChatGptViewModel, onDismiss: () -> Unit) {
                     AccountState.Loading -> Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(Modifier.size(28.dp))
                     }
-                    is AccountState.SignedOut -> SignedOutBody(s, onContinue = { signIn(false) }, onNotNow = onDismiss)
-                    is AccountState.SigningIn -> SigningInBody(s, onCancel = viewModel::cancelSignIn)
+                    is AccountState.SignedOut -> SignedOutBody(s, onContinue = { signIn(false) }, onNotNow = onDismiss, onStartOver = startOver)
+                    is AccountState.SigningIn -> SigningInBody(s, onCancel = viewModel::cancelSignIn, onStartOver = startOver)
                     is AccountState.SignedIn -> SignedInBody(
                         s,
                         viewModel = viewModel,
@@ -143,7 +144,7 @@ private fun Header(state: AccountState, onClose: () -> Unit) {
 
 /** The offer to use the ChatGPT plan, in OpenAI's words, and what it means here. */
 @Composable
-private fun SignedOutBody(state: AccountState.SignedOut, onContinue: () -> Unit, onNotNow: () -> Unit) {
+private fun SignedOutBody(state: AccountState.SignedOut, onContinue: () -> Unit, onNotNow: () -> Unit, onStartOver: () -> Unit) {
     val context = LocalContext.current
     Text("Use your ChatGPT plan", style = MaterialTheme.typography.titleMedium)
     Spacer(Modifier.height(6.dp))
@@ -176,10 +177,12 @@ private fun SignedOutBody(state: AccountState.SignedOut, onContinue: () -> Unit,
         TextButton(onClick = { openExternal(context, CHATGPT_SIGN_IN_HELP_URL) }) { Text("Learn more") }
         TextButton(onClick = onNotNow) { Text("Not now") }
     }
+    // A sign-in OpenAI refused in the browser never comes back here, so the way out is offered up front.
+    TextButton(onClick = onStartOver, modifier = Modifier.fillMaxWidth()) { Text("Use another account or workspace") }
 }
 
 @Composable
-private fun SigningInBody(state: AccountState.SigningIn, onCancel: () -> Unit) {
+private fun SigningInBody(state: AccountState.SigningIn, onCancel: () -> Unit, onStartOver: () -> Unit) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         CircularProgressIndicator(Modifier.size(32.dp), strokeWidth = 3.dp)
         Spacer(Modifier.height(16.dp))
@@ -191,7 +194,16 @@ private fun SigningInBody(state: AccountState.SigningIn, onCancel: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
         )
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(16.dp))
+        Text(
+            "Did OpenAI say this app is only for members of its workspace? Start over and pick the account " +
+                "or workspace you want to use.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
+        TextButton(onClick = onStartOver) { Text("Start over") }
+        Spacer(Modifier.height(8.dp))
         OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
     }
 }
