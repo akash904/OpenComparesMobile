@@ -50,8 +50,11 @@ data class AppSettings(
     val autoMode: Boolean = false,
     /** In auto mode, empty each cart before filling it. */
     val autoEmptyFirst: Boolean = false,
-    /** The last choice in Check extra charges: empty the carts before filling them. */
-    val fillEmptyFirst: Boolean = false
+    /**
+     * The last choice in the fill dialog for what a cart holds already: "Match" (make it just the
+     * list), "Add" (keep it) or "Empty" (empty it first).
+     */
+    val fillMode: String = "Match"
 ) {
     companion object {
         val DEFAULT_SELECTED = setOf("blinkit", "zepto", "instamart")
@@ -84,7 +87,9 @@ class SettingsRepository(context: Context) {
         val SKIPPED_LOCATION = stringSetPreferencesKey("skippedLocation")
         val AUTO_MODE = booleanPreferencesKey("autoMode")
         val AUTO_EMPTY_FIRST = booleanPreferencesKey("autoEmptyFirst")
+        /** Up to 1.7.1: the fill dialog's "Empty the cart first" switch, now [FILL_MODE] "Empty". */
         val FILL_EMPTY_FIRST = booleanPreferencesKey("fillEmptyFirst")
+        val FILL_MODE = stringPreferencesKey("fillMode")
     }
 
     val settings: Flow<AppSettings> = dataStore.data
@@ -101,7 +106,7 @@ class SettingsRepository(context: Context) {
                 skippedLocation = prefs[Keys.SKIPPED_LOCATION] ?: emptySet(),
                 autoMode = prefs[Keys.AUTO_MODE] ?: false,
                 autoEmptyFirst = prefs[Keys.AUTO_EMPTY_FIRST] ?: false,
-                fillEmptyFirst = prefs[Keys.FILL_EMPTY_FIRST] ?: false
+                fillMode = prefs[Keys.FILL_MODE] ?: if (prefs[Keys.FILL_EMPTY_FIRST] == true) "Empty" else "Match"
             )
         }
 
@@ -117,7 +122,8 @@ class SettingsRepository(context: Context) {
             prefs[Keys.SKIPPED_LOCATION] = settings.skippedLocation
             prefs[Keys.AUTO_MODE] = settings.autoMode
             prefs[Keys.AUTO_EMPTY_FIRST] = settings.autoEmptyFirst
-            prefs[Keys.FILL_EMPTY_FIRST] = settings.fillEmptyFirst
+            prefs[Keys.FILL_MODE] = settings.fillMode
+            prefs.remove(Keys.FILL_EMPTY_FIRST)
         }
     }
 }

@@ -24,6 +24,7 @@ import com.opencompares.android.prices.Offer
 import com.opencompares.android.prices.PaneReadResult
 import com.opencompares.android.prices.PriceReader
 import com.opencompares.android.shopping.AutoRun
+import com.opencompares.android.shopping.FillMode
 import com.opencompares.android.shopping.PaneDriver
 import com.opencompares.android.shopping.BasketResult
 import com.opencompares.android.shopping.ShoppingRunService
@@ -307,8 +308,8 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
     val autoMode: Boolean get() = settings?.autoMode ?: false
     val autoEmptyFirst: Boolean get() = settings?.autoEmptyFirst ?: false
 
-    /** Whether Check extra charges starts with "Empty these carts first" ticked: the last choice. */
-    val fillEmptyFirst: Boolean get() = settings?.fillEmptyFirst ?: false
+    /** What the fill dialog starts with for what a cart holds already: the last choice, else Match my list. */
+    val fillMode: FillMode get() = FillMode.of(settings?.fillMode) ?: FillMode.Match
 
     fun setAutoMode(on: Boolean, emptyFirst: Boolean) {
         val current = settings ?: return
@@ -333,11 +334,11 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
         shopping.findBestPrices(paneDriver(store))
     }
 
-    /** Puts each confirmed site's items in its cart and reads the real bills, emptying the carts first if asked. */
-    fun fillCarts(store: PaneWebViewStore, result: BasketResult, siteKeys: List<String>, emptyFirst: Boolean) {
-        settings?.takeIf { it.fillEmptyFirst != emptyFirst }?.let { saveSettings(it.copy(fillEmptyFirst = emptyFirst)) }
+    /** Puts each confirmed site's items in its cart and reads the real bills; [mode] says what happens to what's there. */
+    fun fillCarts(store: PaneWebViewStore, result: BasketResult, siteKeys: List<String>, mode: FillMode) {
+        settings?.takeIf { it.fillMode != mode.name }?.let { saveSettings(it.copy(fillMode = mode.name)) }
         fullScreenPane = null
-        shopping.fillCarts(paneDriver(store), result, siteKeys, emptyFirst)
+        shopping.fillCarts(paneDriver(store), result, siteKeys, mode)
     }
 
     /** Takes back out what the app put in one site's cart. */

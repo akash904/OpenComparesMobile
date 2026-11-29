@@ -96,7 +96,18 @@ sealed interface ChatEntry {
     data class CartCard(override val id: Long, val comparison: CartComparison) : ChatEntry
 
     /** The shopper changed a site's cart on the site itself while away from the chat: [before] and [now] are its badge counts. */
-    data class CartChanged(override val id: Long, val providerKey: String, val before: Int, val now: Int) : ChatEntry
+    data class CartChanged(
+        override val id: Long,
+        val providerKey: String,
+        val before: Int,
+        val now: Int,
+        /** The app has read the changed cart since: its lines are in the carts bar. */
+        val read: Boolean = false,
+        /** What the changed cart comes to, once read and its bill could be read. */
+        val toPay: Double? = null,
+        /** Items in the changed cart, once read. */
+        val units: Int? = null
+    ) : ChatEntry
 
     /** What a site's cart holds, line by line, as its cart page showed it. */
     data class CartContentsCard(override val id: Long, val contents: CartContents) : ChatEntry
@@ -159,6 +170,20 @@ sealed interface ShoppingWork {
  * fill every site's cart and read the bills in one go. [emptyFirst] empties those carts first.
  */
 class AutoRun(val emptyFirst: Boolean)
+
+/** What filling does with what a cart holds already. */
+enum class FillMode {
+    /** Add what's missing and take out what isn't on the list or is more than wanted, asking first. */
+    Match,
+    /** Add what's missing; everything else stays. */
+    Add,
+    /** Take everything out first. */
+    Empty;
+
+    companion object {
+        fun of(name: String?): FillMode? = entries.firstOrNull { it.name == name }
+    }
+}
 
 /** Lets a shopping run search in the marketplace panes. */
 interface PaneDriver {
@@ -375,8 +400,8 @@ class ShoppingSession(
     /** The shopper's answer in the fill dialog while the agent waits in fill_carts; null if they closed it. */
     private var pendingFill: CompletableDeferred<FillChoice?>? = null
 
-    /** The sites whose carts to fill, and whether to empty them first. */
-    private class FillChoice(val sites: List<String>, val emptyFirst: Boolean)
+    /** The sites whose carts to fill, and what to do with what they hold already. */
+    private class FillChoice(val sites: List<String>, val mode: FillMode)
 
     /** One pane, one thing at a time: the agent may search two sites at once, never one site twice. */
     private val paneLocks = HashMap<String, Mutex>()
@@ -421,6 +446,11 @@ class ShoppingSession(
 
     fun cartFocusShown() {
         cartFocus = null
+    }
+
+    /** Opens the carts bar at a site's cart as last read, reading nothing. */
+    fun focusCart(site: String) {
+        cartFocus = site
     }
 
     /** Forget a site's saved results, e.g. after its login or address changed. */
@@ -1086,14 +1116,16 @@ class ShoppingSession(
 
     /**
      * The shopper is back in the chat: a site whose cart badge changed since [cartsAway] gets a
-     * note in the chat offering to read that cart. Reads only the badge on the page each pane
-     * shows ([known] when it can't be read now); nothing is opened.
+     * note in the chat, and the app reads that cart at once ([readChangedCarts]), so the bar and
+     * the bills card show it as it is now. Finding the change reads only the badge on the page
+     * each pane shows ([known] when it can't be read now).
      */
     fun cartsBack(driver: PaneDriver, known: () -> Map<String, Int>) {
         if (work != ShoppingWork.Idle || badgesWhenAway.isEmpty()) return
         val before = HashMap(badgesWhenAway)
         badgesWhenAway.clear()
         scope.launch {
+            val changed = mutableListOf<String>()
             for ((site, was) in before) {
                 if (site !in driver.siteKeys) continue
                 val now = runCatching { driver.cartCount(site) }.getOrNull() ?: known()[site] ?: continue
@@ -1103,7 +1135,9 @@ class ShoppingSession(
                 entries.removeAll { it is ChatEntry.CartChanged && it.providerKey == site && it.id > agentSeen }
                 add { ChatEntry.CartChanged(it, site, was, now) }
                 if (site !in changedCarts) changedCarts += site
+                changed += site
             }
+            readChangedCarts(driver, changed)
         }
     }
 
@@ -1486,8 +1520,8 @@ class ShoppingSession(
                     ).toString()
             }
             driver.showAllPanes()
-            if (choice.emptyFirst) clearCarts(driver, choice.sites, "Emptied the carts first:") { planned(result, it) }
-            outcome = fill(driver, result, choice.sites, takeOutAsked)
+            if (choice.mode == FillMode.Empty) clearCarts(driver, choice.sites, "Emptied the carts first:") { planned(result, it) }
+            outcome = fill(driver, result, choice.sites, takeOutAsked, match = choice.mode == FillMode.Match)
             if (outcome.cancelled) {
                 return outcomeJson(outcome, JSONObject().put("status", "declined"), driver)
                     .put("note", "The shopper said no to the changes, so every cart is as it was.").toString()
@@ -1820,20 +1854,21 @@ class ShoppingSession(
 
     /**
      * Puts each chosen site's items in its cart, then reads the site's real bill. Only the
-     * sites the shopper confirmed are touched; nothing is ever ordered. With [emptyFirst],
-     * those carts are emptied first, so their bills show only the list.
+     * sites the shopper confirmed are touched; nothing is ever ordered. [mode] says what happens
+     * to what the carts hold already: matched to the list (asking before anything comes out),
+     * kept, or emptied first, so the bills show only the list.
      */
-    fun fillCarts(driver: PaneDriver, result: BasketResult, siteKeys: List<String>, emptyFirst: Boolean = false) {
+    fun fillCarts(driver: PaneDriver, result: BasketResult, siteKeys: List<String>, mode: FillMode = FillMode.Add) {
         // The agent asked, and fills them in its own run, so it gets the bills back.
         pendingFill?.let {
-            it.complete(FillChoice(siteKeys, emptyFirst))
+            it.complete(FillChoice(siteKeys, mode))
             return
         }
         if (work != ShoppingWork.Idle || siteKeys.isEmpty()) return
         job = scope.launch {
             try {
-                if (emptyFirst) clearCarts(driver, siteKeys, "Emptied the carts first:") { planned(result, it) }
-                fill(driver, result, siteKeys)
+                if (mode == FillMode.Empty) clearCarts(driver, siteKeys, "Emptied the carts first:") { planned(result, it) }
+                fill(driver, result, siteKeys, match = mode == FillMode.Match)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1869,7 +1904,9 @@ class ShoppingSession(
         result: BasketResult?,
         siteKeys: List<String>,
         takeOutAsked: Map<String, List<Pair<String, Int>>> = emptyMap(),
-        auto: Boolean = false
+        auto: Boolean = false,
+        /** Make each filled cart hold just the list: what isn't on it comes out, once the shopper says yes. */
+        match: Boolean = false
     ): FillOutcome = coroutineScope {
         // Each site works in its own pane, so all of them fill at the same time.
         val show = progressShower(driver, if (siteKeys.isEmpty()) "Changing carts" else "Filling carts")
@@ -1886,7 +1923,7 @@ class ShoppingSession(
                 show(site, "checking the cart")
                 async {
                     val contents = readContents(driver, site, options.map { it.second.offer }.ifEmpty { lastAdded(site) })
-                    CartPlanner.plan(site, options, contents, asked)
+                    CartPlanner.plan(site, options, contents, asked, match = match && site in siteKeys)
                 }
             }.awaitAll()
             // 2. What the shopper already has, and their say on it.
@@ -1895,6 +1932,10 @@ class ShoppingSession(
                 add { ChatEntry.FromAssistant(it, "Left the carts as they were.") }
                 return@coroutineScope FillOutcome(cancelled = true)
             }
+            // A move: units of an item taken out of one cart in this plan go into another on top of
+            // what that cart has, where filling otherwise stops at the packs wanted, so moving into
+            // a cart that holds the product already adds rather than losing one.
+            val moved = if (result == null) emptyMap() else CartPlanner.moves(result, checked, decision)
             // 3. Each cart changed, all at the same time.
             checked.map { plan ->
                 async {
@@ -1915,6 +1956,14 @@ class ShoppingSession(
                         }
                     }
                     if (plan.options.isEmpty()) {
+                        // Only taken out: the latest bills card with this site shows it as it is now.
+                        if (outs.isNotEmpty()) {
+                            val at = entries.indexOfLast { it is ChatEntry.CartCard && it.comparison.carts.any { c -> c.providerKey == site } }
+                            (entries.getOrNull(at) as? ChatEntry.CartCard)?.let { card ->
+                                show(site, "reading the bill")
+                                card.comparison.carts.firstOrNull { it.providerKey == site }?.let { recheckCard(driver, card.id, it) }
+                            }
+                        }
                         show(site, DONE_STEP)
                         return@async
                     }
@@ -1925,7 +1974,8 @@ class ShoppingSession(
                         driver, site, options, { step -> show(site, step) },
                         // Taking lines out changed the cart: look at it again.
                         known = if (outs.isEmpty()) plan.present else null,
-                        yours = standIns.map { AddedItem.yours(it.item, it.line) }
+                        yours = standIns.map { AddedItem.yours(it.item, it.line) },
+                        extra = moved.mapValues { (_, from) -> from.filterKeys { it != site }.values.sum() }.filterValues { it > 0 }
                     )
                     carts += cart
                     siteActivity[site] = filled(cart)
@@ -2118,7 +2168,9 @@ class ShoppingSession(
      */
     private suspend fun takeOut(driver: PaneDriver, site: String, list: List<Pair<Offer, Int>>, show: (String) -> Unit): Int? {
         show("opening the cart")
+        if (debugLog) Log.d(TAG, "$site cart: taking out ${list.joinToString { "${it.second}× ${it.first.name}" }}")
         if (!openCart(driver, site, list.map { it.first })) return null
+        if (debugLog) Log.d(TAG, "$site cart: page open for taking out")
         var removed = 0
         for ((offer, units) in list) {
             show("removing ${shortName(offer.name, 30)}")
@@ -2129,6 +2181,25 @@ class ShoppingSession(
                 if (cardAction(driver, site, offer, "find", matchPrice = false)?.found == true) break
             }
             var out = 0
+            // A line at a seller's minimum quantity has no −, only Delete: taking all of it out
+            // is one press of that.
+            val now = cardAction(driver, site, offer, "find", matchPrice = false)
+            if (now != null && now.found && now.count > 0 && !now.canMinus && now.canDelete && units >= now.count) {
+                pressCard(driver, site, offer, "delete", force = true, matchPrice = false)
+                var checks = 0
+                while (checks++ < LATE_COUNT_CHECKS) {
+                    delay(STEP_DELAY_MS)
+                    val after = cardAction(driver, site, offer, "find", matchPrice = false)
+                    if (after?.found != true || after.count == 0) {
+                        out = now.count
+                        break
+                    }
+                }
+                if (debugLog) Log.d(TAG, "$site cart: deleted ${offer.name}, $out of ${now.count} gone")
+                owned = CartSync.afterRemoval(owned, site, offer.name, out)
+                removed += out
+                continue
+            }
             repeat(units) {
                 val state = pressCard(driver, site, offer, "minus", force = false, matchPrice = false)
                 delay(STEP_DELAY_MS)
@@ -2252,7 +2323,9 @@ class ShoppingSession(
         /** Units of each listing the cart page showed just before, if it was read; otherwise it is read here. */
         known: Map<Offer, Int>? = null,
         /** Items the shopper's own lines in the cart are already; nothing is added for them. */
-        yours: List<AddedItem> = emptyList()
+        yours: List<AddedItem> = emptyList(),
+        /** Units moved in from other carts, by item id: added on top of what this cart holds. */
+        extra: Map<Int, Int> = emptyMap()
     ): SiteCart {
         val name = driver.siteName(site)
         show("checking the cart")
@@ -2263,8 +2336,9 @@ class ShoppingSession(
         if (debugLog) Log.d(TAG, "$site cart before the fill: ${present?.values}")
         val added = yours.toMutableList()
         for ((i, pair) in options.withIndex()) {
-            val (item, option) = pair
-            val have = present?.get(option.offer) ?: 0
+            val (item, picked) = pair
+            val have = present?.get(picked.offer) ?: 0
+            val option = CartPlanner.target(picked, have, extra[item.id] ?: 0)
             if (have >= option.packs) {
                 added += AddedItem.alreadyThere(item, option.offer, option.packs, have)
                 continue
@@ -2327,7 +2401,39 @@ class ShoppingSession(
             try {
                 work = ShoppingWork.Carting(name, "checking the cart", 0, 0)
                 driver.showAllPanes()
-                val (fresh, read) = lockOf(site).withLock {
+                val (fresh, read) = recheckCard(driver, entryId, cart)
+                val units = fresh.items.sumOf { it.inCart }
+                add {
+                    ChatEntry.FromAssistant(
+                        it,
+                        when {
+                            fresh.bill != null -> "Checked $name's cart again: ${fresh.items.count { a -> a.inCart > 0 }} of ${fresh.items.size} " +
+                                "items in it, ${formatRupees(fresh.bill.toPay)} to pay."
+                            read?.empty == true -> "Checked $name's cart again: it's empty."
+                            units > 0 -> "Checked $name's cart again: $units item${if (units == 1) "" else "s"} from your list in it, but its bill still couldn't be read. Open its cart to see it."
+                            else -> "Checked $name's cart again, but couldn't read it. Open its cart to see it."
+                        },
+                        isError = fresh.bill == null && read?.empty != true
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                fail(e)
+            } finally {
+                work = ShoppingWork.Idle
+            }
+        }
+    }
+
+    /**
+     * Looks at one site's cart on the bills card [entryId] again and updates that card, the
+     * ledger of the app's own units and the carts bar. Adds and removes nothing.
+     */
+    private suspend fun recheckCard(driver: PaneDriver, entryId: Long, cart: SiteCart): Pair<SiteCart, BillRead?> {
+        val site = cart.providerKey
+        val name = driver.siteName(site)
+        val (fresh, read) = lockOf(site).withLock {
                     siteActivity[site] = SiteActivity("Checking the cart", SiteActivity.State.Working)
                     val present = inCartNow(driver, site, cart.items.map { it.offer })
                     // Each item as the page shows it now; one the page doesn't show stays as it was.
@@ -2365,20 +2471,33 @@ class ShoppingSession(
                     entries[index] = card.copy(comparison = updated)
                     if (lastComparison === card.comparison) lastComparison = updated
                 }
-                val units = fresh.items.sumOf { it.inCart }
-                add {
-                    ChatEntry.FromAssistant(
-                        it,
-                        when {
-                            fresh.bill != null -> "Checked $name's cart again: ${fresh.items.count { a -> a.inCart > 0 }} of ${fresh.items.size} " +
-                                "items in it, ${formatRupees(fresh.bill.toPay)} to pay."
-                            read?.empty == true -> "Checked $name's cart again: it's empty."
-                            units > 0 -> "Checked $name's cart again: $units item${if (units == 1) "" else "s"} from your list in it, but its bill still couldn't be read. Open its cart to see it."
-                            else -> "Checked $name's cart again, but couldn't read it. Open its cart to see it."
-                        },
-                        isError = fresh.bill == null && read?.empty != true
-                    )
+        return fresh to read
+    }
+
+    /**
+     * Reads carts the shopper changed on their sites, as soon as they are back: each one's lines
+     * and bill for the carts bar, and its part of the latest bills card, so neither shows an old
+     * bill. The change note then says what it costs now, and the bar opens at the first one.
+     */
+    private fun readChangedCarts(driver: PaneDriver, sites: List<String>) {
+        if (work != ShoppingWork.Idle || sites.isEmpty()) return
+        job = scope.launch {
+            try {
+                driver.showAllPanes()
+                for (site in sites) {
+                    val name = driver.siteName(site)
+                    work = ShoppingWork.Carting(name, "reading the cart you changed", 0, 0)
+                    val contents = lockOf(site).withLock { readContents(driver, site) }
+                    // The latest bills card with this site on it shows its bill as it is now too.
+                    val at = entries.indexOfLast { it is ChatEntry.CartCard && it.comparison.carts.any { c -> c.providerKey == site } }
+                    val card = entries.getOrNull(at) as? ChatEntry.CartCard
+                    card?.comparison?.carts?.firstOrNull { it.providerKey == site }?.let { recheckCard(driver, card.id, it) }
+                    val note = entries.indexOfLast { it is ChatEntry.CartChanged && it.providerKey == site }
+                    (entries.getOrNull(note) as? ChatEntry.CartChanged)?.let { n ->
+                        entries[note] = n.copy(read = contents != null, toPay = contents?.bill?.toPay, units = contents?.units)
+                    }
                 }
+                cartFocus = sites.first()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -2543,6 +2662,44 @@ class ShoppingSession(
             choosePack(driver, site, option.offer)
             state = readCard(driver, site, option.offer, force) ?: state
             if (state.count <= was) stuck++ else stuck = 0
+        }
+        // A seller can put in more than asked ("Minimum quantity required: 6" on Amazon): bring
+        // it down to what's wanted. If − can't, the line comes out, but only if it was all the
+        // app's: a count the shopper had stays, and they are told.
+        if (state.count > maxOf(option.packs, before)) {
+            stuck = 0
+            while (state.count > option.packs && state.canMinus && stuck < 2) {
+                val was = state.count
+                pressCard(driver, site, option.offer, "minus", force)
+                delay(STEP_DELAY_MS)
+                state = readCard(driver, site, option.offer, force) ?: state
+                if (state.count >= was) stuck++ else stuck = 0
+            }
+            if (state.count > option.packs) {
+                val least = state.minQty ?: state.count
+                if (debugLog) Log.d(TAG, "$site cart: ${option.offer.name} came in as ${state.count}, ${option.packs} wanted")
+                if (before == 0 && state.canDelete) {
+                    pressCard(driver, site, option.offer, "delete", force = true)
+                    delay(STEP_DELAY_MS)
+                    var checks = 0
+                    while (checks++ < LATE_COUNT_CHECKS) {
+                        state = readCard(driver, site, option.offer, force) ?: state
+                        if (state.count == 0) break
+                        delay(STEP_DELAY_MS)
+                    }
+                }
+                // A search card without Delete (Amazon's): its cart page has one.
+                if (before == 0 && state.count > 0) {
+                    val out = takeOut(driver, site, listOf(option.offer to state.count)) {}
+                    if (out != null && out >= state.count) state = state.copy(count = 0)
+                }
+                val problem = if (state.count == 0) {
+                    "The seller sells at least $least, more than the ${option.packs} wanted, so it was taken out again."
+                } else {
+                    "The seller sells at least $least, so ${state.count} are in the cart, not ${option.packs}. Lower it in ${driver.siteName(site)}'s cart."
+                }
+                return AddedItem(item, option.offer, option.packs, before, state.count, problem)
+            }
         }
         val problem = if (state.count < option.packs) "Only ${state.count} of ${option.packs} could be added; the site may limit how many." else null
         if (debugLog) Log.d(TAG, "$site cart: ${option.offer.name} ${state.count}/${option.packs}")

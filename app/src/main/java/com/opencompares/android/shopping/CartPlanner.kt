@@ -24,7 +24,12 @@ data class SitePlan(
     /** Lines to take out, with how many units of each. */
     val takeOut: List<Pair<CartLine, Int>> = emptyList(),
     /** Lines asked to be taken out that the cart doesn't hold, by name. */
-    val notFound: List<String> = emptyList()
+    val notFound: List<String> = emptyList(),
+    /**
+     * Names of [takeOut] lines that come out only to make the cart match the list (not on it, or
+     * more than wanted), rather than because they were asked to: these are never moves.
+     */
+    val matching: Set<String> = emptySet()
 ) {
     /** Units of each picked listing already in the cart, or null if the cart couldn't be read. */
     val present: Map<Offer, Int>? get() = contents?.let { c -> CartPlanner.present(options.map { it.second.offer }, c.lines) }
@@ -49,7 +54,9 @@ object CartPlanner {
         site: String,
         options: List<Pair<WantedItem, ItemOption>>,
         contents: CartContents?,
-        takeOutAsked: List<Pair<String, Int>> = emptyList()
+        takeOutAsked: List<Pair<String, Int>> = emptyList(),
+        /** Make the cart match the list: lines not on it, and units over what's wanted, come out too. */
+        match: Boolean = false
     ): SitePlan {
         val lines = contents?.lines.orEmpty()
         val takeOut = mutableListOf<Pair<CartLine, Int>>()
@@ -60,8 +67,56 @@ object CartPlanner {
             if (line == null || units <= 0) notFound += name
             else if (takeOut.none { it.first == line }) takeOut += line to units.coerceAtMost(line.count)
         }
-        return SitePlan(site, options, contents, candidates(options, lines), takeOut, notFound)
+        val lookalikes = candidates(options, lines)
+        val matching = if (!match) emptyList() else extras(options, lines, lookalikes).filter { (line, _) -> takeOut.none { it.first == line } }
+        return SitePlan(site, options, contents, lookalikes, takeOut + matching, notFound, matching.map { it.first.name }.toSet())
     }
+
+    /**
+     * What has to come out for a cart to hold just the list: each line that is no pick, with all
+     * its units, and the units of a pick over the packs wanted. A line that may be one of the
+     * items as another product ([lookalikes]) stays: the shopper is asked about it instead.
+     */
+    fun extras(options: List<Pair<WantedItem, ItemOption>>, lines: List<CartLine>, lookalikes: List<Lookalike> = emptyList()): List<Pair<CartLine, Int>> =
+        lines.mapNotNull { line ->
+            if (lookalikes.any { it.line == line }) return@mapNotNull null
+            val picks = options.filter { (_, o) -> CartContents.sameProduct(line.name, o.offer.name) }
+            if (picks.isEmpty()) return@mapNotNull line to line.count
+            // Several lines can be one pick: only what all of them hold beyond the packs counts.
+            val wanted = picks.sumOf { it.second.packs }
+            val held = lines.filter { l -> picks.any { (_, o) -> CartContents.sameProduct(l.name, o.offer.name) } }
+            val over = held.sumOf { it.count } - wanted
+            if (over <= 0 || held.first() != line) null else line to over.coerceAtMost(line.count)
+        }
+
+    /**
+     * Moves in a plan: for each item, the units being taken out of a cart (by site) that are that
+     * item, as when moving it from one cart to another. A taken-out line is an item when it is the
+     * item's pick on that site, or names the same product as the item. Only lines the shopper said
+     * yes to taking out ([decision]) count.
+     */
+    fun moves(result: BasketResult, plans: List<SitePlan>, decision: CartDecision): Map<Int, Map<String, Int>> {
+        val out = HashMap<Int, HashMap<String, Int>>()
+        for (plan in plans) {
+            val site = plan.providerKey
+            for ((line, units) in plan.takeOut) {
+                if ((site to line.name) !in decision.takeOut || line.name in plan.matching) continue
+                val item = result.items.firstOrNull { p ->
+                    p.options.any { it.providerKey == site && CartContents.sameProduct(it.offer.name, line.name) }
+                } ?: result.items.firstOrNull { CartContents.sameProduct(it.item.name, line.name) } ?: continue
+                out.getOrPut(item.item.id) { HashMap() }.merge(site, units, Int::plus)
+            }
+        }
+        return out
+    }
+
+    /**
+     * What to fill [picked] up to in a cart that holds [have] of it: the packs wanted, or, when
+     * [movedIn] units are being moved in from another cart, those on top of what is there (never
+     * fewer than wanted).
+     */
+    fun target(picked: ItemOption, have: Int, movedIn: Int): ItemOption =
+        if (movedIn > 0) picked.copy(packs = maxOf(picked.packs, have + movedIn)) else picked
 
     /** Units of each listing in the cart: the lines naming the same product. */
     fun present(offers: List<Offer>, lines: List<CartLine>): Map<Offer, Int> =

@@ -47,6 +47,20 @@ class FirstLookTest {
     }
 
     @Test
+    fun aPickManyTimesDearerThanAnotherSitesIsLeftOut() {
+        val maggi = WantedItem("Maggi masala noodles", "maggi masala 70 g", "70 g", 1, id = 3)
+        val result = FirstLook.result(
+            listOf(maggi),
+            listOf(
+                page("amazon", offer("Maggi Masala Noodles", 15.0, "70 g")),
+                page("flipkart", offer("Maggi Pack of 1 Masala Noodles", 328.0, "70 g"))
+            ),
+            listOf("amazon", "flipkart")
+        )!!
+        assertEquals(listOf("amazon"), result.items[0].options.map { it.providerKey })
+    }
+
+    @Test
     fun onlyTheTopOfEachSearchCounts() {
         // As on Flipkart: real paneer at the top, cheap paneer-flower seeds further down.
         val paneer = WantedItem("paneer", "paneer 500 g", "500 g", 1, id = 3)

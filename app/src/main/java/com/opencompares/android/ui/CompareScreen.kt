@@ -567,7 +567,7 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                         showChat = false
                     },
                     onReadPage = { key, offer -> viewModel.readProductPage(store, key, offer) },
-                    onFillCarts = { result, keys, emptyFirst -> viewModel.fillCarts(store, result, keys, emptyFirst) },
+                    onFillCarts = { result, keys, mode -> viewModel.fillCarts(store, result, keys, mode) },
                     onOpenCart = { key ->
                         viewModel.openCart(key)
                         showChat = false
@@ -584,7 +584,7 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                     autoMode = viewModel.autoMode,
                     autoEmptyFirst = viewModel.autoEmptyFirst,
                     onAutoMode = viewModel::setAutoMode,
-                    fillEmptyFirst = viewModel.fillEmptyFirst,
+                    fillMode = viewModel.fillMode,
                     compact = watching,
                     onShowChat = { watchClosed = true },
                     onSetUpSite = setUpSite,

@@ -192,8 +192,10 @@
         var inCart = /(?:^|\n)\s*(\d{1,2}) in cart\s*(?:\n|$)/i.exec(b1.innerText || "") || labelled;
         if (!inCart) continue;
         var n1 = parseInt(inCart[1], 10);
+        var del = card.querySelector('[aria-label^="delete" i]') || b1.querySelector('[aria-label^="delete" i]');
         var less = dec || (n1 === 1 ? b1.querySelector('[aria-label*="minimum quantity" i], [aria-label^="delete" i]') : null);
-        return { count: n1, plus: clickable(inc), minus: less ? clickable(less) : null };
+        // Above 1 with no − (a seller's minimum quantity), only Delete takes it out: the whole line.
+        return { count: n1, plus: clickable(inc), minus: less ? clickable(less) : null, del: del ? clickable(del) : null };
       }
     }
     // Labelled icon pairs with the count drawn elsewhere between them (Instamart): a "remove"
@@ -489,8 +491,32 @@
     return null;
   }
 
+  // Amazon's cart page: one card per line, [id^=sc-active-] with the product's data-asin, holding
+  // the count in its quantity box. Saved-for-later cards (sc-saved-) and a line just deleted (its
+  // card says "… was removed. Undo", with no quantity) are not lines. Null on other pages.
+  function amazonCartLines() {
+    if (!/(^|\.)amazon\./i.test(location.hostname) || !/\/cart\b/i.test(location.pathname)) return null;
+    var out = [];
+    var cards = document.querySelectorAll('[id^="sc-active-"][data-asin]');
+    for (var i = 0; i < cards.length; i++) {
+      var card = cards[i];
+      if (!card.getAttribute("data-asin") || out.some(function (o) { return o.card.contains(card); })) continue;
+      var inc = card.querySelector('[aria-label^="increase quantity" i]');
+      var box = card.querySelector('input[name="quantityBox"]');
+      var said = inc && /quantity is (\d{1,3})\b/i.exec(inc.getAttribute("aria-label") || "");
+      var n = box && /^\d{1,3}$/.test(box.value) ? parseInt(box.value, 10) : said ? parseInt(said[1], 10) : 0;
+      if (!(n > 0)) continue;
+      var dec = card.querySelector('[aria-label^="decrease quantity" i]');
+      var del = card.querySelector('button[aria-label^="delete" i]') || card.querySelector('input[name^="submit.delete-active"]');
+      out.push({ count: n, plus: inc ? clickable(inc) : null, minus: dec ? clickable(dec) : n === 1 && del ? clickable(del) : null, del: del, card: card });
+    }
+    return out;
+  }
+
   // Every line's stepper on a cart page, without knowing the product names.
   function cartSteppers() {
+    var amazon = amazonCartLines();
+    if (amazon) return amazon;
     var found = [];
     function keep(s) {
       // Amazon draws one line's count twice (a label and a spin box) around the same +.
@@ -580,6 +606,7 @@
     }
     // The biggest box around a line's stepper that holds no other line and no bill.
     function lineBox(s) {
+      if (s.card) return s.card;
       var box = s.minus || s.plus;
       for (var up = 0; up < 14; up++) {
         var p = box.parentElement;
@@ -609,6 +636,13 @@
       var box = lineBox(s);
       var skip = stepperBox(s);
       var name = "", link = null, size = null, rupee = [], bare = [], mrp = null;
+      // Amazon names the line in its title link.
+      var title = s.card && s.card.querySelector(".sc-product-title");
+      if (title) {
+        name = firstLine(title.innerText || title.textContent || "");
+        var titleLink = title.closest("a[href]") || title.querySelector("a[href]");
+        if (titleLink) link = titleLink.href;
+      }
       // A product link with words in it is the line's name on most sites.
       var links = Array.prototype.filter.call(box.querySelectorAll("a[href]"), productLink);
       for (var i = 0; i < links.length && !name; i++) {
@@ -624,6 +658,8 @@
         if (!t || !el || el.getBoundingClientRect().width === 0 || (skip && skip.contains(el))) continue;
         // A suggestion inside the line (Zepto's "Swap & go premium") is another product: stop.
         if (UPSELL_RE.test(t)) break;
+        // Amazon writes each price twice, "₹99.00" and "₹99 . 00" split up: the whole one is enough.
+        if (s.card && (rupee.length || mrp !== null) && /^\.?\s*\d{2}$|^\.$/.test(t)) continue;
         var m = AMOUNT_RE.exec(t);
         if (m) {
           var value = parseFloat(m[2].replace(/,/g, ""));
@@ -765,6 +801,10 @@
   if (!card) {
     return JSON.stringify({ found: false, count: 0, canAdd: false, canPlus: false, outOfStock: false, cardText: null, candidates: cards.length });
   }
+  // On Amazon's cart page a line is its whole card: a smaller box around the name and price
+  // reads the price ("₹60 . 00") as a count, and has neither the quantity nor Delete.
+  var amazonLine = card.closest && card.closest('[id^="sc-active-"][data-asin]');
+  if (amazonLine && amazonLine.getAttribute("data-asin")) card = amazonLine;
 
   // Amazon cards that offer Amazon Now as well as normal delivery ("One-time purchase") have
   // buttons for Amazon Now only, which fill a separate cart: normal delivery is added from the
@@ -786,7 +826,10 @@
     if (args.mode === "add" && add) press(add);
     else if (args.mode === "plus" && step && step.plus) press(step.plus);
     else if (args.mode === "minus" && step && step.minus) press(step.minus);
+    // The whole line out, for a count a seller's minimum quantity won't let − lower.
+    else if (args.mode === "delete" && step && step.del) press(step.del);
   }
+  var least = /minimum quantity(?: required)?:?\s*(\d{1,3})\b/i.exec(card.innerText || "");
 
   return JSON.stringify({
     found: true,
@@ -794,6 +837,9 @@
     count: count,
     canAdd: !!add,
     canPlus: !!(step && step.plus),
+    canMinus: !!(step && step.minus),
+    canDelete: !!(step && step.del),
+    minQty: least ? parseInt(least[1], 10) : null,
     outOfStock: !add && !step && OOS_RE.test(card.innerText || ""),
     cardText: norm(card.innerText).slice(0, 120)
   });

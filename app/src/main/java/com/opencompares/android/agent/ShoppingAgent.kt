@@ -104,7 +104,10 @@ object ShoppingAgent {
           alternatives, other listings that also fit well, each with a reason (a bigger pack, a cheaper brand,
           better rated): up to 2 from each site, 4 in all, best first. Give every site that has more of the right
           kind of product at least one, rather than filling the list from one site. Then a note on how they
-          compare. Never list a listing that plainly doesn't fit or breaks what they ruled out.
+          compare. Never list a listing that plainly doesn't fit or breaks what they ruled out. Watch the price per
+          unit: a listing several times dearer than the same pack elsewhere or than usual (a reseller's ₹328 for a
+          ₹15 packet of noodles) is no pick; leave that site out for the item and say why in the note. A variant
+          the shopper didn't ask for (rock salt for plain salt) isn't the item either.
         - For every pick and alternative say where you confirmed it fits: "listing" (its name or info), "page"
           (its product page) or "photo" (look_at); and in unconfirmed, what the shopper needs that you couldn't
           confirm for it, or "" when nothing is left to check.
@@ -164,7 +167,9 @@ object ShoppingAgent {
         - When a site needs the shopper (a login page, an address, "may want you to log in"), use
           open_site_for_login once for it: the app puts a button in the chat for them to open that site when they
           choose. Carry on with the other sites, and say in your reply that the button is there.
-        - Use open_cart when they want to order or see a cart, and set_sites when they ask to use, add or drop sites.
+        - Use open_cart when they want to order or see a cart, and set_sites when they ask to use, add or drop sites
+          for good. "Only on Blinkit" or "just my Amazon cart" in a request is about that request: search those
+          sites and give apply_plan those sites, but leave the sites that are on as they are.
         - For questions about products already shown (which is best, is it jug shaped), answer from what you read,
           opening product pages or photos if needed. Call show_results again only if the choice changes.
     """.trimIndent()

@@ -72,6 +72,7 @@ import com.opencompares.android.prices.formatRupees
 import com.opencompares.android.shopping.BasketResult
 import com.opencompares.android.shopping.CartComparison
 import com.opencompares.android.shopping.FeeEstimate
+import com.opencompares.android.shopping.FillMode
 import com.opencompares.android.shopping.QuickReplies
 import com.opencompares.android.shopping.QuickReply
 import com.opencompares.android.shopping.SiteCart
@@ -102,8 +103,8 @@ fun ShoppingChat(
     onOpenOffer: (providerKey: String, url: String) -> Unit,
     /** Reads a product's page for the product view. */
     onReadPage: (providerKey: String, offer: Offer) -> Unit,
-    /** Fills these sites' carts with the result, emptying them first if asked. */
-    onFillCarts: (BasketResult, List<String>, emptyFirst: Boolean) -> Unit,
+    /** Fills these sites' carts with the result; the mode says what happens to what they hold already. */
+    onFillCarts: (BasketResult, List<String>, FillMode) -> Unit,
     onOpenCart: (String) -> Unit,
     onEmptyAdded: (SiteCart) -> Unit,
     /** Leaves each cart with only its part of a split order. */
@@ -124,8 +125,8 @@ fun ShoppingChat(
     autoMode: Boolean,
     autoEmptyFirst: Boolean,
     onAutoMode: (on: Boolean, emptyFirst: Boolean) -> Unit,
-    /** Whether the fill dialog starts with "Empty these carts first" ticked. */
-    fillEmptyFirst: Boolean,
+    /** What the fill dialog starts with for what a cart holds already. */
+    fillMode: FillMode,
     /** A short panel under the live sites while the app works in them: the latest messages and progress only. */
     compact: Boolean = false,
     /** Opens the whole chat from the compact panel. */
@@ -208,13 +209,14 @@ fun ShoppingChat(
     confirming?.let { result ->
         CartConfirmDialog(
             result = result,
-            emptyFirstAtStart = fillEmptyFirst,
+            modeAtStart = fillMode,
             siteName = siteName,
-            cartCount = cartCount,
-            onConfirm = { keys, emptyFirst, fillWithoutAsking ->
+            // The badge where a pane shows one, else what the app last read in the cart.
+            cartCount = { site -> listOfNotNull(cartCount(site), session.cartContents[site]?.units).maxOrNull() },
+            onConfirm = { keys, mode, fillWithoutAsking ->
                 confirming = null
-                if (fillWithoutAsking) onAutoMode(true, emptyFirst)
-                onFillCarts(result, keys, emptyFirst)
+                if (fillWithoutAsking) onAutoMode(true, mode == FillMode.Empty)
+                onFillCarts(result, keys, mode)
             },
             onDismiss = {
                 confirming = null
@@ -328,11 +330,12 @@ fun ShoppingChat(
                             onCheckAgain = { cart -> onCheckCartAgain(entry.id, cart) }
                         )
                         is ChatEntry.CartChanged -> CartChangedCard(
+                            change = entry,
                             siteName = siteName(entry.providerKey),
-                            before = entry.before,
-                            now = entry.now,
                             busy = work != ShoppingWork.Idle,
-                            onShowCart = { onShowCart(entry.providerKey) },
+                            // Read already: open the bar at it. Not read: read it now.
+                            onShowCart = { if (entry.read) session.focusCart(entry.providerKey) else onShowCart(entry.providerKey) },
+                            onOpenCart = { onOpenCart(entry.providerKey) },
                             onCompare = { onSend("Compare my ${siteName(entry.providerKey)} cart with the other sites") }
                         )
                         is ChatEntry.SiteNeedsYou -> Column {

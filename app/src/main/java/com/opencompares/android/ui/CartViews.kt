@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,13 +22,15 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Switch
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -49,35 +52,40 @@ import com.opencompares.android.shopping.BasketResult
 import com.opencompares.android.shopping.CartComparison
 import com.opencompares.android.shopping.CartContents
 import com.opencompares.android.shopping.CartDecision
+import com.opencompares.android.shopping.ChatEntry
+import com.opencompares.android.shopping.FillMode
 import com.opencompares.android.shopping.ChargeKind
 import com.opencompares.android.shopping.ShoppingSession
 import com.opencompares.android.shopping.shortName
 import com.opencompares.android.shopping.SiteCart
 
 /**
- * Asks which sites' carts the app may fill, and whether to empty them first. Every site with
- * items starts ticked; the shopper sees exactly what goes where, and that nothing is ordered.
- * Emptying starts as the shopper last chose it ([emptyFirstAtStart]); it also takes out what
- * they put in the carts themselves, so the dialog says so.
+ * Asks which sites' carts the app may fill, and what to do with what they hold already: make
+ * each just the list, add to it, or empty it first. Every site with items starts ticked; the
+ * shopper sees exactly what goes where, and that nothing is ordered. The choice starts as the
+ * shopper last made it ([modeAtStart]).
  */
 @Composable
 fun CartConfirmDialog(
     result: BasketResult,
-    emptyFirstAtStart: Boolean,
+    modeAtStart: FillMode,
     siteName: (String) -> String,
     cartCount: (String) -> Int?,
     /**
-     * [fillWithoutAsking]: the shopper ticked "Don't ask me again", which turns auto mode on with
-     * this dialog's emptying choice.
+     * [fillWithoutAsking]: the shopper ticked "Don't ask me again", which turns auto mode on,
+     * emptying first when that was the choice.
      */
-    onConfirm: (siteKeys: List<String>, emptyFirst: Boolean, fillWithoutAsking: Boolean) -> Unit,
+    onConfirm: (siteKeys: List<String>, mode: FillMode, fillWithoutAsking: Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sites = result.sites.filter { it.found.isNotEmpty() }
     val chosen = remember { mutableStateListOf<String>().apply { addAll(sites.map { it.providerKey }) } }
-    var emptyFirst by remember { mutableStateOf(emptyFirstAtStart) }
+    var mode by remember { mutableStateOf(modeAtStart) }
+    val emptyFirst = mode == FillMode.Empty
     var dontAsk by remember { mutableStateOf(false) }
     val one = sites.size == 1
+    // The choice matters only for a cart that holds something already.
+    val anyFull = sites.any { (cartCount(it.providerKey) ?: 0) > 0 }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (one) "Add to ${siteName(sites[0].providerKey)} cart?" else "Add to carts and compare bills?") },
@@ -114,8 +122,12 @@ fun CartConfirmDialog(
                             cartCount(key)?.takeIf { it > 0 }?.let { n ->
                                 val items = "$n item${if (n == 1) "" else "s"}"
                                 Text(
-                                    if (emptyFirst && key in chosen) "Its cart has $items; they'll be taken out first."
-                                    else "Its cart already has $items. They stay, and anything on your list already there isn't added again.",
+                                    when {
+                                        key !in chosen -> "Its cart has $items."
+                                        mode == FillMode.Empty -> "Its cart has $items; they'll be taken out first."
+                                        mode == FillMode.Match -> "Its cart has $items: what's on your list stays, the rest you can take out."
+                                        else -> "Its cart has $items. They stay, and anything on your list already there isn't added again."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.error
                                 )
@@ -123,27 +135,36 @@ fun CartConfirmDialog(
                         }
                     }
                 }
-                // An on/off setting for the whole run, set apart from the site ticks above.
-                Spacer(Modifier.height(16.dp))
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .clickable { emptyFirst = !emptyFirst }
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(if (one) "Empty the cart first" else "Empty these carts first", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
-                        Text(
-                            if (one) "Takes everything out of the cart, items you added yourself too, so the bill shows only this list."
-                            else "Takes everything out of the ticked sites' carts, items you added yourself too, so each bill shows only this list.",
-                            style = MaterialTheme.typography.bodySmall
-                        )
+                // What happens to what the carts hold already, for the whole run.
+                if (anyFull) {
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        if (one) "What's in the cart already" else "What's in the carts already",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .padding(vertical = 4.dp)
+                    ) {
+                        FillModeOption(
+                            FillMode.Match, mode, "Match my list (recommended)",
+                            "Adds what's missing, sets each item to the amount on your list, and takes out what isn't on it. " +
+                                "You tick what comes out first, so the bill shows just your list."
+                        ) { mode = it }
+                        FillModeOption(
+                            FillMode.Add, mode, "Add to what's there",
+                            "Adds only what's missing; everything else stays and is in the bill too."
+                        ) { mode = it }
+                        FillModeOption(
+                            FillMode.Empty, mode, if (one) "Empty the cart first" else "Empty the carts first",
+                            "Takes everything out, items you added yourself too, without asking about each."
+                        ) { mode = it }
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Switch(checked = emptyFirst, onCheckedChange = { emptyFirst = it })
                 }
                 // Auto mode, offered where its question comes up; it can be turned off in the menu.
                 Spacer(Modifier.height(4.dp))
@@ -164,10 +185,13 @@ fun CartConfirmDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(sites.map { it.providerKey }.filter { it in chosen }, emptyFirst, dontAsk) }, enabled = chosen.isNotEmpty()) {
+            // Without the choice shown (empty carts) the last choice stays: for an empty cart every
+            // mode adds the same, and saving another would overwrite what the shopper picked.
+            TextButton(onClick = { onConfirm(sites.map { it.providerKey }.filter { it in chosen }, mode, dontAsk) }, enabled = chosen.isNotEmpty()) {
                 Text(
                     when {
-                        emptyFirst -> "Empty and add"
+                        anyFull && emptyFirst -> "Empty and add"
+                        anyFull && mode == FillMode.Match -> if (one) "Update cart" else "Update carts"
                         one -> "Add to cart"
                         else -> "Add to carts"
                     }
@@ -176,6 +200,21 @@ fun CartConfirmDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
+}
+
+/** One choice of what filling does with what a cart holds already. */
+@Composable
+private fun FillModeOption(value: FillMode, selected: FillMode, title: String, detail: String, onSelect: (FillMode) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable { onSelect(value) }.padding(end = 12.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        RadioButton(selected = value == selected, onClick = { onSelect(value) })
+        Column(Modifier.weight(1f).padding(top = 12.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = if (value == selected) FontWeight.SemiBold else FontWeight.Normal))
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
 }
 
 /**
@@ -482,12 +521,21 @@ private fun SiteBill(
         Hint("${it.item.name}: your ${shortName(it.offer.name, 50)} in the cart counts for it, so nothing was added.")
     }
     cart.problem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
-    // A fill while the app was out of sight often adds the items but can't read them back.
-    if (onCheckAgain != null && (cart.bill == null || cart.items.any { !it.complete })) {
-        OutlinedButton(onClick = { onCheckAgain(cart) }, enabled = !busy, modifier = Modifier.padding(top = 4.dp)) {
-            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Check again")
+    // A fill while the app was out of sight often adds the items but can't read them back: then
+    // it stands out. Otherwise it's there for a cart changed on the site since.
+    if (onCheckAgain != null) {
+        if (cart.bill == null || cart.items.any { !it.complete }) {
+            OutlinedButton(onClick = { onCheckAgain(cart) }, enabled = !busy, modifier = Modifier.padding(top = 4.dp)) {
+                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Check again")
+            }
+        } else {
+            TextButton(onClick = { onCheckAgain(cart) }, enabled = !busy, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Read again", style = MaterialTheme.typography.labelMedium)
+            }
         }
     }
     if (!open) return
@@ -520,26 +568,53 @@ private fun SiteBill(
 }
 
 /**
- * The shopper changed a site's cart on the site while away from the chat: says so, and offers
- * to read that cart line by line.
+ * The shopper changed a site's cart on the site while away from the chat. The app reads it at
+ * once; the card stands out, says what the cart holds and costs now, and opens it in one tap.
  */
 @Composable
-fun CartChangedCard(siteName: String, before: Int, now: Int, busy: Boolean, onShowCart: () -> Unit, onCompare: () -> Unit) {
+fun CartChangedCard(
+    change: ChatEntry.CartChanged,
+    siteName: String,
+    busy: Boolean,
+    onShowCart: () -> Unit,
+    onOpenCart: () -> Unit,
+    onCompare: () -> Unit
+) {
     Column(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+            .background(MaterialTheme.colorScheme.tertiaryContainer)
             .padding(12.dp)
     ) {
+        val units = change.units ?: change.now
         Text(
-            "Your $siteName cart changed: $before → $now",
-            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+            "Your $siteName cart changed",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onTertiaryContainer
         )
-        Hint("You changed it on $siteName. The app can read what's in it, or check whether other sites sell the same for less; your cart stays as it is.")
+        Text(
+            "$units item${if (units == 1) "" else "s"}" + (change.toPay?.let { " · ${formatRupees(it)} to pay now" } ?: "") +
+                " (was ${change.before})",
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onTertiaryContainer
+        )
+        Text(
+            when {
+                change.read -> "Read just now. Your cart stays as you left it."
+                busy -> "Reading it now…"
+                else -> "You changed it on $siteName. Your cart stays as you left it."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onTertiaryContainer
+        )
         Spacer(Modifier.height(6.dp))
-        Button(onClick = onCompare, enabled = !busy) { Text("Compare this cart on other sites") }
-        TextButton(onClick = onShowCart, enabled = !busy) { Text("Just see what's in it") }
+        Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+            Button(onClick = onShowCart, enabled = change.read || !busy) { Text(if (change.read) "See what's in it" else "Read it") }
+            Spacer(Modifier.width(8.dp))
+            OutlinedButton(onClick = onOpenCart) { Text("Open cart") }
+        }
+        TextButton(onClick = onCompare, enabled = !busy) { Text("Compare this cart on other sites") }
     }
 }
 
@@ -659,15 +734,34 @@ fun CartsBar(
             Spacer(Modifier.width(6.dp))
             Column(Modifier.weight(1f)) {
                 Text("Your carts", style = MaterialTheme.typography.labelLarge)
-                if (!open) {
-                    Text(
-                        (filled.map(::summary) + unread.map { "${siteName(it)} changed" } + listOfNotNull(emptyNote)).joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                if (!open && filled.isEmpty() && unread.isEmpty()) {
+                    emptyNote?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
+            }
+        }
+        // Folded: one chip per cart, which opens the bar right at that cart's lines. A cart
+        // changed on its site stands out.
+        if (!open && (filled.isNotEmpty() || unread.isNotEmpty())) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 34.dp, end = 12.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                (filled.map { it.providerKey to summary(it) } + unread.map { it to "${siteName(it)} changed" }).forEach { (site, label) ->
+                    val hot = site in changed
+                    AssistChip(
+                        onClick = {
+                            open = true
+                            openSite = site
+                        },
+                        label = { Text(label, maxLines = 1) },
+                        colors = if (hot) AssistChipDefaults.assistChipColors(
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                            labelColor = MaterialTheme.colorScheme.onTertiaryContainer
+                        ) else AssistChipDefaults.assistChipColors()
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
+                emptyNote?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
         }
         if (!open) return@Column

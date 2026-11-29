@@ -99,7 +99,13 @@ data class CardState(
     /** Where the app must tap with a real finger, for a button a script can't press. */
     val tap: PageTap? = null,
     /** On an Amazon.in product page: only Amazon Now delivers it, into its own cart, so nothing is pressed. */
-    val nowOnly: Boolean = false
+    val nowOnly: Boolean = false,
+    /** The card has a − that lowers the count by one. */
+    val canMinus: Boolean = false,
+    /** The card has a Delete that takes out the whole line (Amazon). */
+    val canDelete: Boolean = false,
+    /** The least the seller sells, when the card says "Minimum quantity required: N". */
+    val minQty: Int? = null
 ) {
     companion object {
         fun parse(json: JSONObject) = CardState(
@@ -108,6 +114,9 @@ data class CardState(
             count = json.optInt("count", 0),
             canAdd = json.optBoolean("canAdd"),
             canPlus = json.optBoolean("canPlus"),
+            canMinus = json.optBoolean("canMinus"),
+            canDelete = json.optBoolean("canDelete"),
+            minQty = if (json.has("minQty") && !json.isNull("minQty")) json.optInt("minQty") else null,
             outOfStock = json.optBoolean("outOfStock"),
             picker = json.optBoolean("picker"),
             nowOnly = json.optBoolean("nowOnly"),

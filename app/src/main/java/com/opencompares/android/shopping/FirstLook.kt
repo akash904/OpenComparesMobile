@@ -26,7 +26,10 @@ object FirstLook {
                     .minByOrNull { it.price }
                     ?.let { ItemOption(site, it, item.count) }
             }.sortedBy { it.cost }
-            ItemPlan(item, options, null)
+            // A pick many times dearer than another site's for the same pack is a wrong listing
+            // (a reseller's ₹328 for a ₹15 packet of noodles), not a price worth showing.
+            val cheapest = options.firstOrNull()?.cost
+            ItemPlan(item, options.filter { cheapest == null || it.cost <= cheapest * OUTLIER_TIMES }, null)
         }
         if (plans.none { it.options.isNotEmpty() }) return null
         return BasketResult(plans, siteKeys)
@@ -34,6 +37,9 @@ object FirstLook {
 
     /** Listings from the top of each search page that can be the first look's pick. */
     const val TOP_RESULTS = 6
+
+    /** A site's pick costing more than this many times the cheapest site's is left out. */
+    const val OUTLIER_TIMES = 2.5
 
     /** The listing's pack is the size wanted, within 1%; any size when none was asked for. */
     private fun sizeFits(o: Offer, want: Quantity?): Boolean {

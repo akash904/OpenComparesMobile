@@ -79,6 +79,53 @@ class CartPlannerTest {
     }
 
     @Test
+    fun matchingTheListTakesOutWhatIsntOnItAndWhatIsOverTheAmount() {
+        val plan = CartPlanner.plan(
+            "zepto", options,
+            contents(
+                line("Farm Fresh Eggs 30 pcs", 3), // 1 wanted: 2 over
+                line("Amul Taaza Toned Milk", 2), // 2 wanted: right
+                line("Lays Classic Salted Chips", 1), // not on the list
+                line("Tata Sampann Unpolished Toor Dal", 1) // maybe the dal as another brand: asked about, not taken out
+            ),
+            match = true
+        )
+        assertEquals(
+            listOf("Farm Fresh Eggs 30 pcs" to 2, "Lays Classic Salted Chips" to 1),
+            plan.takeOut.map { it.first.name to it.second }
+        )
+        assertEquals(setOf("Farm Fresh Eggs 30 pcs", "Lays Classic Salted Chips"), plan.matching)
+        // Without matching, nothing comes out.
+        assertTrue(CartPlanner.plan("zepto", options, contents(line("Lays Classic Salted Chips", 1))).takeOut.isEmpty())
+    }
+
+    @Test
+    fun movingIntoACartThatHasTheProductAddsOnTop() {
+        // The atta from Zepto's cart goes to Blinkit, whose cart has one already.
+        val atta = WantedItem("Aashirvaad atta", "aashirvaad atta 5 kg", "5 kg", 1, id = 7)
+        val zAtta = offer("Aashirvaad Shudh Chakki Atta | No Maida", 249.0)
+        val bAtta = offer("Aashirvaad Shudh Chakki Atta (100% Atta, 0% Maida, 5 Kg)", 244.0)
+        val result = BasketResult(
+            listOf(ItemPlan(atta, listOf(ItemOption("blinkit", bAtta, 1), ItemOption("zepto", zAtta, 1)), null)),
+            listOf("blinkit", "zepto")
+        )
+        val zepto = CartPlanner.plan("zepto", emptyList(), contents(line(zAtta.name, 1)), listOf(zAtta.name to 1))
+        val yes = CartDecision(emptySet(), setOf("zepto" to zAtta.name))
+        val moves = CartPlanner.moves(result, listOf(zepto), yes)
+        assertEquals(mapOf(7 to mapOf("zepto" to 1)), moves)
+        // Blinkit holds 1: the move makes it 2, not "already there".
+        assertEquals(2, CartPlanner.target(ItemOption("blinkit", bAtta, 1), have = 1, movedIn = 1).packs)
+        // Into an empty cart, just the one moved.
+        assertEquals(1, CartPlanner.target(ItemOption("blinkit", bAtta, 1), have = 0, movedIn = 1).packs)
+        // Never fewer than the list wants.
+        assertEquals(3, CartPlanner.target(ItemOption("blinkit", bAtta, 3), have = 0, movedIn = 1).packs)
+        // Without a move, filling stops at the packs wanted.
+        assertEquals(1, CartPlanner.target(ItemOption("blinkit", bAtta, 1), have = 1, movedIn = 0).packs)
+        // A take-out the shopper said no to is no move.
+        assertTrue(CartPlanner.moves(result, listOf(zepto), CartDecision(emptySet(), emptySet())).isEmpty())
+    }
+
+    @Test
     fun chatGptsAnswerPicksThePairs() {
         val candidates = CartPlanner.candidates(options, listOf(line("Tata Sampann Toor Dal", 1), line("Milk Bikis Biscuits", 1)))
         val dalPair = candidates.indexOfFirst { it.item == dal } + 1
