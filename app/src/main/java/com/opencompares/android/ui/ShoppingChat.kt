@@ -397,7 +397,7 @@ fun ShoppingChat(
                 )
                 HorizontalDivider()
             }
-            if (session.list.isNotEmpty()) {
+            if (session.list.isNotEmpty() || session.takenOff.isNotEmpty()) {
                 // The cart buttons are on the prices card; the bar only searches, when prices are missing or old.
                 ListBar(
                     items = session.list,
@@ -405,7 +405,9 @@ fun ShoppingChat(
                     canSearch = work == ShoppingWork.Idle,
                     onFindPrices = onFindPrices.takeIf { current == null },
                     onRemove = session::removeFromList,
-                    canEdit = work == ShoppingWork.Idle
+                    canEdit = work == ShoppingWork.Idle,
+                    editBase = if (session.takenOff.isEmpty()) emptyList() else session.editBase,
+                    onPutBack = session::putBack
                 )
             }
             // Auto mode is set in the menu or the fill dialog; it shows here only while it is on,
@@ -603,7 +605,10 @@ private fun ListBar(
     onFindPrices: (() -> Unit)?,
     /** Takes an item off the list, and off the prices card; null hides the buttons. */
     onRemove: ((WantedItem) -> Unit)? = null,
-    canEdit: Boolean = true
+    canEdit: Boolean = true,
+    /** The list before anything was taken off since the last message; taken-off rows stay in it, with Put back. */
+    editBase: List<WantedItem> = emptyList(),
+    onPutBack: ((WantedItem) -> Unit)? = null
 ) {
     var open by rememberSaveable { mutableStateOf(false) }
     Column(
@@ -648,13 +653,24 @@ private fun ListBar(
         }
         if (open) {
             Column(Modifier.padding(start = 34.dp, end = 4.dp, bottom = 8.dp)) {
-                items.forEach { item ->
+                // A taken-off item keeps its row, struck through, so the rows don't shift under the
+                // finger between taps (the bar grows upwards), and it can be put back.
+                fun same(a: WantedItem, b: WantedItem) = a.id == b.id && a.name == b.name
+                val rows = if (editBase.isEmpty()) items.map { it to false }
+                else editBase.map { row -> row to items.none { same(it, row) } } +
+                    items.filter { item -> editBase.none { same(it, item) } }.map { it to false }
+                rows.forEach { (item, gone) ->
                     Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(item.name, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        val color = if (gone) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
+                        val style = if (gone) MaterialTheme.typography.bodyMedium.copy(textDecoration = TextDecoration.LineThrough)
+                        else MaterialTheme.typography.bodyMedium
+                        Text(item.name, style = style, color = color, modifier = Modifier.weight(1f))
                         if (item.amountText.isNotEmpty()) {
-                            Text(item.amountText, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(item.amountText, style = style, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        if (onRemove != null) {
+                        if (gone) {
+                            TextButton(onClick = { onPutBack?.invoke(item) }, enabled = canEdit && onPutBack != null) { Text("Put back") }
+                        } else if (onRemove != null) {
                             IconButton(onClick = { onRemove(item) }, enabled = canEdit, modifier = Modifier.size(40.dp)) {
                                 Icon(Icons.Filled.Close, contentDescription = "Take ${item.name} off the list", modifier = Modifier.size(18.dp))
                             }

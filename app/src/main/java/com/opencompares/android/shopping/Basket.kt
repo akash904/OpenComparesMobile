@@ -275,6 +275,13 @@ class BasketResult(
         recommended
     )
 
+    /** These prices with [plan] back, as after Put back, ordered as [list] has the items. */
+    fun with(plan: ItemPlan, list: List<WantedItem>): BasketResult {
+        fun order(p: ItemPlan) = list.indexOfFirst { it.id == p.item.id && it.name == p.item.name }.let { if (it < 0) Int.MAX_VALUE else it }
+        val plans = (items.filterNot { it.item.id == plan.item.id && it.item.name == plan.item.name } + plan).sortedBy(::order)
+        return BasketResult(plans, sites.map { it.providerKey }, recommended)
+    }
+
     /** These prices with only [keys]' picks, for asking to fill just those sites' carts. */
     fun onlySites(keys: Set<String>): BasketResult = BasketResult(
         items.map { plan -> plan.copy(options = plan.options.filter { it.providerKey in keys }) },

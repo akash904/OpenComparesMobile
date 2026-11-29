@@ -42,6 +42,16 @@ class BasketWithoutTest {
     }
 
     @Test
+    fun puttingAnItemBackRestoresItsPricesInListOrder() {
+        val creamPlan = result.items[1]
+        val back = result.without(paneer).without(cream).with(creamPlan, listOf(paneer, cream))
+        assertEquals(listOf(cream), back.items.map { it.item })
+        val both = result.without(paneer).with(result.items[0], listOf(paneer, cream))
+        assertEquals(listOf(paneer, cream), both.items.map { it.item })
+        assertEquals("blinkit", both.bestSingleSite?.providerKey)
+    }
+
+    @Test
     fun anItemNotOnTheCardChangesNothing() {
         val other = WantedItem("Spinach", "palak", "250 g", 1, id = 3)
         assertEquals(result.items, result.without(other).items)

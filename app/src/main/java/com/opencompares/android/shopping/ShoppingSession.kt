@@ -441,6 +441,7 @@ class ShoppingSession(
     fun send(message: String, driver: PaneDriver, auto: AutoRun? = null) {
         val text = message.trim()
         if (text.isEmpty() || work != ShoppingWork.Idle) return
+        takenOff = emptyList()
         add { ChatEntry.FromUser(it, text) }
         work = ShoppingWork.Thinking
         job = scope.launch {
@@ -1174,16 +1175,21 @@ class ShoppingSession(
      */
     fun removeFromList(item: WantedItem) {
         if (work != ShoppingWork.Idle) return
-        val items = list.filterNot { it.id == item.id && it.name == item.name }
-        if (items.size == list.size) return
-        add { ChatEntry.ListCard(it, items, ListDiff.between(list, items)) }
+        val index = list.indexOfFirst { it.id == item.id && it.name == item.name }
+        if (index < 0) return
+        val items = list.filterIndexed { i, _ -> i != index }
+        if (takenOff.isEmpty()) editBase = list
+        noteHandEdit(items)
         list = items
         val at = entries.indexOfLast { it is ChatEntry.ResultCard && !it.draft }
-        (entries.getOrNull(at) as? ChatEntry.ResultCard)?.let { entry ->
+        val card = entries.getOrNull(at) as? ChatEntry.ResultCard
+        val plan = card?.result?.items?.firstOrNull { it.item.id == item.id && it.item.name == item.name }
+        card?.let { entry ->
             val updated = entry.result.without(item)
             entries[at] = entry.copy(result = updated)
             if (lastResult === entry.result) lastResult = updated
         }
+        takenOff = takenOff + TakenOff(item, plan, card?.id)
         agentInput.put(
             JSONObject().put("role", "user").put(
                 "content",
@@ -1192,6 +1198,68 @@ class ShoppingSession(
             )
         )
     }
+
+    /**
+     * Put back on the list bar: [item] returns where it was, and to the prices card it left with its
+     * prices, if that card is still there. Only until the next message or search.
+     */
+    fun putBack(item: WantedItem) {
+        if (work != ShoppingWork.Idle) return
+        val gone = takenOff.firstOrNull { it.item == item } ?: return
+        takenOff = takenOff - gone
+        if (list.any { it.id == item.id && it.name == item.name }) return
+        // Back where it was: after every item now on the list that came before it.
+        fun place(of: WantedItem) = editBase.indexOfFirst { it.id == of.id && it.name == of.name }
+        val at = list.count { place(it) < place(item) }
+        val items = list.toMutableList().apply { add(at, item) }
+        noteHandEdit(items)
+        list = items
+        if (gone.plan != null) {
+            val at = entries.indexOfFirst { it.id == gone.cardId }
+            (entries.getOrNull(at) as? ChatEntry.ResultCard)?.let { entry ->
+                val updated = entry.result.with(gone.plan, items)
+                entries[at] = entry.copy(result = updated)
+                if (lastResult === entry.result) lastResult = updated
+            }
+        }
+        agentInput.put(
+            JSONObject().put("role", "user").put(
+                "content",
+                "(The shopper put ${item.name} back on the list" + (if (gone.plan != null) ", and on the prices card." else ".") + ")"
+            )
+        )
+    }
+
+    /**
+     * One "List updated" note for a row of taps in the list bar: while the newest chat entry is
+     * that note, it is replaced with the change since the first tap. Nothing changed, no note.
+     */
+    private fun noteHandEdit(items: List<WantedItem>) {
+        val last = entries.lastOrNull() as? ChatEntry.ListCard
+        val base = handEditBase.takeIf { last != null && last.id == handEditCardId } ?: list
+        handEditBase = base
+        val diff = ListDiff.between(base, items)
+        if (last != null && last.id == handEditCardId) entries.removeAt(entries.lastIndex)
+        handEditCardId = null
+        if (diff.isEmpty) return
+        add { id -> handEditCardId = id; ChatEntry.ListCard(id, items, diff) }
+    }
+
+    private var handEditBase: List<WantedItem> = emptyList()
+    private var handEditCardId: Long? = null
+
+    /** Items taken off in the list bar since the last message, shown struck through with Put back. */
+    var takenOff by mutableStateOf<List<TakenOff>>(emptyList())
+        private set
+
+    /**
+     * The list before the first item was taken off since the last message: the list bar shows
+     * its rows in this order, taken-off ones struck through, and Put back returns them to it.
+     */
+    var editBase by mutableStateOf<List<WantedItem>>(emptyList())
+        private set
+
+    data class TakenOff(val item: WantedItem, val plan: ItemPlan?, val cardId: Long?)
 
     /** What the agent is doing, for the chat's progress line and the run's notification. */
     private fun stepText(driver: PaneDriver, step: AgentStep): String = when (step.tool) {
@@ -1626,6 +1694,7 @@ class ShoppingSession(
 
     fun findBestPrices(driver: PaneDriver) {
         if (work != ShoppingWork.Idle || list.isEmpty()) return
+        takenOff = emptyList()
         job = scope.launch {
             try {
                 searchAll(driver)
@@ -1728,6 +1797,7 @@ class ShoppingSession(
         entries.clear()
         takenOut.clear()
         list = emptyList()
+        takenOff = emptyList()
         hasResults = false
         lastResult = null
         lastComparison = null
