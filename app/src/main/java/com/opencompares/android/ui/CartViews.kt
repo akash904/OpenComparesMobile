@@ -84,8 +84,9 @@ fun CartConfirmDialog(
     val emptyFirst = mode == FillMode.Empty
     var dontAsk by remember { mutableStateOf(false) }
     val one = sites.size == 1
-    // The choice matters only for a cart that holds something already.
-    val anyFull = sites.any { (cartCount(it.providerKey) ?: 0) > 0 }
+    // The choice matters only for a cart that holds something already, or may: a cart not read
+    // yet whose site shows no count could be full, and the fill uses the choice either way.
+    val anyFull = sites.any { (cartCount(it.providerKey) ?: 1) > 0 }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (one) "Add to ${siteName(sites[0].providerKey)} cart?" else "Add to carts and compare bills?") },
@@ -185,8 +186,8 @@ fun CartConfirmDialog(
             }
         },
         confirmButton = {
-            // Without the choice shown (empty carts) the last choice stays: for an empty cart every
-            // mode adds the same, and saving another would overwrite what the shopper picked.
+            // Without the choice shown (carts known to be empty) the last choice stays: for an empty
+            // cart every mode adds the same, and saving another would overwrite the shopper's pick.
             TextButton(onClick = { onConfirm(sites.map { it.providerKey }.filter { it in chosen }, mode, dontAsk) }, enabled = chosen.isNotEmpty()) {
                 Text(
                     when {

@@ -78,11 +78,14 @@
   }
   function live(el) {
     if (!el || args.force) return true;
-    if (document.readyState !== "complete") return false;
     var tops = document.querySelectorAll("body, body > *, body > * > *");
     var react = false;
     for (var i = 0; i < tops.length && !react; i++) react = hasReactKey(tops[i], "__react");
-    if (!react) return true;
+    // A page drawn by its server (Amazon's) works as soon as it is parsed; it may never say
+    // "complete" while it keeps loading more below. So does a plain form's button, even on a
+    // page with some React in it (Amazon's search page).
+    if (!react || (el.closest && el.closest("form"))) return document.readyState !== "loading";
+    if (document.readyState !== "complete") return false;
     for (var e = el; e && e !== document.body; e = e.parentElement) {
       if (hasReactKey(e, "__reactProps")) return true;
     }
@@ -331,11 +334,20 @@
     // Without a price (cart pages), a name that differs only by a bracketed part also counts.
     var loose = !args.price;
     var cards = [];
+    var looked = new Set();
+    // innerText lays the page out, which on a big page (Amazon's cart, with its long saved-for-
+    // later list) takes seconds over every bit of text: textContent, which costs nothing, rules
+    // out the text too short or the boxes too big to be this name first.
+    var shortest = Math.min(12, want.length) - 4;
+    var longest = want.length * 4 + 200;
     var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {
       var el = walker.currentNode.parentElement;
-      if (!el) continue;
-      var text = el.innerText || el.textContent;
+      if (!el || looked.has(el)) continue;
+      looked.add(el);
+      var raw = el.textContent || "";
+      if (raw.length > longest || norm(raw).length < shortest) continue;
+      var text = el.innerText || raw;
       var line = norm(text);
       // The name can be a brand line followed by this one ("boAt" + "Airdopes 141 ...").
       var withBrand = line.length >= 12 && want.length > line.length && want.slice(-line.length - 1) === " " + line;
@@ -513,6 +525,13 @@
     return out;
   }
 
+  // The cart icon's count only where the site marks it (Amazon's #nav-cart-count), else null.
+  function markedBadge() {
+    var el = document.getElementById("nav-cart-count");
+    var n = el ? parseInt(el.textContent, 10) : NaN;
+    return isNaN(n) ? null : n;
+  }
+
   // Every line's stepper on a cart page, without knowing the product names.
   function cartSteppers() {
     var amazon = amazonCartLines();
@@ -580,6 +599,22 @@
       if (yes) {
         yes.click();
         return true;
+      }
+    }
+    // A prompt drawn with plain boxes, no dialog role (Flipkart's "Remove Item / Are you sure you
+    // want to remove this item? / Remove / Cancel"): its own Remove, in the smallest box around
+    // the question that has one, never a cart line's.
+    // Looking at every box on a big page is slow: only when the page asks at all.
+    if (!/are you sure you want to (remove|delete)/i.test(document.body.textContent || "")) return false;
+    var asks = leavesMatching(document.body, /^are you sure you want to (remove|delete)\b/i);
+    for (var a = 0; a < asks.length; a++) {
+      for (var box2 = asks[a].parentElement, up2 = 0; box2 && box2 !== document.body && up2 < 6; box2 = box2.parentElement, up2++) {
+        if (box2.getBoundingClientRect().height > window.innerHeight * 0.6) break;
+        var yes2 = leavesMatching(box2, /^(remove|yes,? remove|delete)$/i);
+        if (yes2.length === 1) {
+          press(yes2[0]);
+          return true;
+        }
       }
     }
     return false;
@@ -694,6 +729,12 @@
   }
 
   // "lines" reads a cart page's lines; "removeOne" takes one item out of the first line.
+  // "confirmRemove" says yes to a "Remove this item?" prompt that a − or Remove just opened
+  // (Flipkart's): until then the line is still in the cart, only hidden behind the prompt.
+  if (args.mode === "confirmRemove") {
+    return JSON.stringify({ found: confirmRemoval(), count: 0, canAdd: false, canPlus: false, outOfStock: false });
+  }
+
   if (args.mode === "lines" || args.mode === "removeOne") {
     if (args.mode === "removeOne" && confirmRemoval()) {
       return JSON.stringify({ lines: -1, units: -1, pressed: true });
@@ -799,7 +840,7 @@
     }
   }
   if (!card) {
-    return JSON.stringify({ found: false, count: 0, canAdd: false, canPlus: false, outOfStock: false, cardText: null, candidates: cards.length });
+    return JSON.stringify({ found: false, count: 0, canAdd: false, canPlus: false, outOfStock: false, cardText: null, candidates: cards.length, badge: markedBadge() });
   }
   // On Amazon's cart page a line is its whole card: a smaller box around the name and price
   // reads the price ("₹60 . 00") as a count, and has neither the quantity nor Delete.
@@ -840,6 +881,9 @@
     canMinus: !!(step && step.minus),
     canDelete: !!(step && step.del),
     minQty: least ? parseInt(least[1], 10) : null,
+    // The count on the site's cart icon, where it is reliably marked (Amazon's): an add shows
+    // there even when the card can't show it.
+    badge: markedBadge(),
     outOfStock: !add && !step && OOS_RE.test(card.innerText || ""),
     cardText: norm(card.innerText).slice(0, 120)
   });

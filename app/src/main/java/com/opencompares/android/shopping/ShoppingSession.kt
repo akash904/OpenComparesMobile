@@ -1943,14 +1943,21 @@ class ShoppingSession(
                     val name = driver.siteName(site)
                     val outs = plan.takeOut.filter { (line, _) -> (site to line.name) in decision.takeOut }
                     if (outs.isNotEmpty()) {
-                        val removed = takeOut(driver, site, outs.map { (line, units) -> CartPlanner.offerOf(line) to units }) { step -> show(site, step) }
+                        val got = HashMap<String, Int>()
+                        val removed = takeOut(driver, site, outs.map { (line, units) -> CartPlanner.offerOf(line) to units }, got) { step -> show(site, step) }
                         if (removed == null) {
                             takenOut += "$name: couldn't open the cart to take anything out"
                         } else {
                             outs.forEach { (line, units) ->
-                                takenOut += "$name: ${line.name} × $units"
+                                // What really came out, as the cart page counts it after.
+                                val out = got[line.name] ?: 0
+                                takenOut += when {
+                                    out >= units -> "$name: ${line.name} × $units"
+                                    out == 0 -> "$name: ${line.name} couldn't be taken out; it's still in the cart"
+                                    else -> "$name: ${line.name}, only $out of $units taken out"
+                                }
                                 // Units the app had put in come out last: the shopper's own go first.
-                                val apps = (units - line.shopperUnits).coerceAtLeast(0)
+                                val apps = (out - line.shopperUnits).coerceAtLeast(0)
                                 if (apps > 0) owned = CartSync.afterRemoval(owned, site, line.name, apps)
                             }
                         }
@@ -2166,7 +2173,18 @@ class ShoppingSession(
      * Presses − on the cart page for each listing, as many times as given, and keeps the
      * ledger of the app's own units up to date. Returns how many came out, or null without a cart page.
      */
-    private suspend fun takeOut(driver: PaneDriver, site: String, list: List<Pair<Offer, Int>>, show: (String) -> Unit): Int? {
+    private suspend fun takeOut(
+        driver: PaneDriver,
+        site: String,
+        list: List<Pair<Offer, Int>>,
+        /**
+         * Filled with how many units of each listing really came out, by its name. Given, the
+         * caller keeps the ledger of the app's own units, knowing whose units they were.
+         */
+        outs: MutableMap<String, Int>? = null,
+        show: (String) -> Unit
+    ): Int? {
+        val track = outs == null
         show("opening the cart")
         if (debugLog) Log.d(TAG, "$site cart: taking out ${list.joinToString { "${it.second}× ${it.first.name}" }}")
         if (!openCart(driver, site, list.map { it.first })) return null
@@ -2196,14 +2214,19 @@ class ShoppingSession(
                     }
                 }
                 if (debugLog) Log.d(TAG, "$site cart: deleted ${offer.name}, $out of ${now.count} gone")
-                owned = CartSync.afterRemoval(owned, site, offer.name, out)
+                outs?.put(offer.name, out)
+                if (track) owned = CartSync.afterRemoval(owned, site, offer.name, out)
                 removed += out
                 continue
             }
+            val unitsBefore = cartUnits(driver, site)
             repeat(units) {
                 val state = pressCard(driver, site, offer, "minus", force = false, matchPrice = false)
                 delay(STEP_DELAY_MS)
                 if (state?.found != true || state.count == 0) return@repeat
+                // A "Remove this item?" prompt (Flipkart's) hides the line without taking it out:
+                // say yes to it first.
+                if (cardAction(driver, site, offer, "confirmRemove", matchPrice = false)?.found == true) delay(STEP_DELAY_MS)
                 // Count only what the page shows gone: one fewer, or the line taken away. Some
                 // carts (Flipkart's) take a few seconds to show it.
                 var checks = 0
@@ -2214,11 +2237,28 @@ class ShoppingSession(
                     delay(STEP_DELAY_MS)
                 }
             }
-            owned = CartSync.afterRemoval(owned, site, offer.name, out)
+            // A line out of sight for a moment looks gone: what counts is the cart's own total.
+            val unitsAfter = cartUnits(driver, site)
+            if (unitsBefore != null && unitsAfter != null) out = out.coerceAtMost((unitsBefore - unitsAfter).coerceAtLeast(0))
+            if (debugLog) Log.d(TAG, "$site cart: took out $out of $units ${offer.name} (cart held $unitsBefore, now $unitsAfter)")
+            outs?.put(offer.name, out)
+            if (track) owned = CartSync.afterRemoval(owned, site, offer.name, out)
             removed += out
         }
         forgetSite(site)
         return removed
+    }
+
+    /** Units on the open cart page once two reads agree, 0 for an empty cart; null if it can't be read. */
+    private suspend fun cartUnits(driver: PaneDriver, site: String): Int? {
+        var last: Int? = null
+        repeat(UNIT_READS) {
+            val now = cartLines(driver, site, "lines")?.units
+            if (now != null && now == last) return now
+            last = now
+            delay(READ_INTERVAL_MS)
+        }
+        return last
     }
 
     /** Takes every item out of one site's cart, reporting each step through [show]. */
@@ -2601,7 +2641,12 @@ class ShoppingSession(
 
     /** Finds the product on the site's search page and sets its quantity to the packs needed. */
     private suspend fun addToCart(driver: PaneDriver, site: String, item: WantedItem, option: ItemOption): AddedItem {
+        val began = android.os.SystemClock.elapsedRealtime()
+        fun mark(step: String) {
+            if (debugLog) Log.d(TAG, "$site add ${shortName(item.name, 24)}: $step at +${android.os.SystemClock.elapsedRealtime() - began} ms")
+        }
         val page = searchSite(driver, site, item.search)
+        mark("searched")
         if (page?.needsLogin == true) return AddedItem(item, option.offer, option.packs, 0, 0, LOGIN_PROBLEM)
         if (page?.needsLocation == true) return AddedItem(item, option.offer, option.packs, 0, 0, LOCATION_PROBLEM)
         // Results can still be rendering; look once more before giving up.
@@ -2610,6 +2655,7 @@ class ShoppingSession(
                 delay(STEP_DELAY_MS)
                 cardAction(driver, site, option.offer, "find")
             }
+        mark("card ${if (first?.found == true) "found" else "not found"}")
         if (first == null || !first.found) {
             if (option.offer.link != null) return addOnProductPage(driver, site, item, option)
             if (debugLog) Log.d(TAG, "$site cart: ${option.offer.name} not found on the page")
@@ -2625,6 +2671,7 @@ class ShoppingSession(
         }
         // A page that never looks ready gets its presses anyway.
         val force = !state.live
+        mark(if (force) "card never looked ready" else "card ready")
         val before = state.count
         if (state.count == 0) {
             if (!state.canAdd) {
@@ -2634,10 +2681,20 @@ class ShoppingSession(
             }
             // A page can redraw its list just as ADD is pressed (Flipkart), losing the press: after
             // a long enough look at a count still at 0 with ADD still there, press once more.
+            val badgeBefore = state.badge
             for (attempt in 0 until ADD_ATTEMPTS) {
                 pressCard(driver, site, option.offer, "add", force)
                 delay(STEP_DELAY_MS)
                 choosePack(driver, site, option.offer)
+                // The site's cart icon counting more shows the add at once, even where the card is
+                // redrawn or hidden after ADD (Amazon's search page) and can't show its count.
+                val quick = cardAction(driver, site, option.offer, "find", force = force)
+                val badgeNow = quick?.badge
+                if (badgeBefore != null && badgeNow != null && badgeNow > badgeBefore && (quick.found != true || quick.count == 0)) {
+                    state = state.copy(count = badgeNow - badgeBefore, canPlus = false)
+                    mark("added, as the cart icon shows ($badgeBefore → $badgeNow)")
+                    break
+                }
                 state = readCard(driver, site, option.offer, force) ?: state
                 // Some sites (Flipkart Minutes) show the new count a few seconds late, especially while
                 // other panes are busy too: look again before calling it a failure.
@@ -2648,6 +2705,7 @@ class ShoppingSession(
                 }
                 if (state.count > 0 || !state.canAdd) break
             }
+            mark("ADD pressed, count ${state.count}")
             if (state.count == 0) {
                 if (debugLog) Log.d(TAG, "$site cart: ${option.offer.name} ADD pressed but count stayed 0")
                 return AddedItem(item, option.offer, option.packs, 0, 0, "The site didn't add it. It may want you to log in.")
@@ -2663,10 +2721,12 @@ class ShoppingSession(
             state = readCard(driver, site, option.offer, force) ?: state
             if (state.count <= was) stuck++ else stuck = 0
         }
+        mark("count ${state.count} of ${option.packs}")
         // A seller can put in more than asked ("Minimum quantity required: 6" on Amazon): bring
         // it down to what's wanted. If − can't, the line comes out, but only if it was all the
         // app's: a count the shopper had stays, and they are told.
         if (state.count > maxOf(option.packs, before)) {
+            mark("over: ${state.count} in, ${option.packs} wanted")
             stuck = 0
             while (state.count > option.packs && state.canMinus && stuck < 2) {
                 val was = state.count
@@ -2841,8 +2901,10 @@ class ShoppingSession(
         // Whatever comes next may change the cart: what was read of it no longer holds.
         cartContents.remove(site)
         val loadsBefore = driver.loads(site)
+        val started = android.os.SystemClock.elapsedRealtime()
         driver.navigate(site, url)
-        withTimeoutOrNull(PAGE_LOAD_TIMEOUT_MS) { snapshotFlow { driver.loads(site) }.first { it > loadsBefore } }
+        val loaded = withTimeoutOrNull(PAGE_LOAD_TIMEOUT_MS) { snapshotFlow { driver.loads(site) }.first { it > loadsBefore } }
+        if (debugLog) Log.d(TAG, "$site cart page ${if (loaded == null) "not loaded after" else "loaded in"} ${android.os.SystemClock.elapsedRealtime() - started} ms")
         return true
     }
 
