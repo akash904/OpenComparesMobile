@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -95,9 +96,15 @@ internal fun MiniPlayer(
         }
     }
 
+    // The picture is this phone's own screen in small, so a site looks as it does opened on it.
+    val config = LocalConfiguration.current
+    val phoneShape = (config.screenWidthDp.toFloat() / config.screenHeightDp.coerceAtLeast(1)).coerceIn(MIN_SHAPE, MAX_SHAPE)
     BoxWithConstraints(modifier.fillMaxSize()) {
-        val maxX = with(density) { (maxWidth - MINI_WIDTH - EDGE * 2).toPx() }.coerceAtLeast(0f)
-        val maxY = with(density) { (maxHeight - MINI_HEIGHT_GUESS - EDGE * 2).toPx() }.coerceAtLeast(0f)
+        // Never taller than most of the chat, on a short screen or with the keyboard open.
+        val width = MINI_WIDTH.coerceAtMost((maxHeight * MAX_HEIGHT_SHARE - CAPTION_HEIGHT) * phoneShape).coerceAtLeast(MIN_WIDTH)
+        val windowHeight = width / phoneShape + CAPTION_HEIGHT
+        val maxX = with(density) { (maxWidth - width - EDGE * 2).toPx() }.coerceAtLeast(0f)
+        val maxY = with(density) { (maxHeight - windowHeight - EDGE * 2).toPx() }.coerceAtLeast(0f)
         // Measured from the bottom, so it stays put over the message box when the keyboard opens.
         val defaultLift = with(density) { ABOVE_INPUT.toPx() }
         val lift = (place.lift ?: defaultLift).coerceIn(0f, maxY)
@@ -111,7 +118,7 @@ internal fun MiniPlayer(
             modifier = Modifier
                 .padding(EDGE)
                 .offset { IntOffset(x.roundToInt(), y.roundToInt()) }
-                .width(MINI_WIDTH)
+                .width(width)
                 .border(
                     width = if (shown.activity.state == SiteActivity.State.Working) 2.dp else 1.dp,
                     color = stateColor(shown.activity.state),
@@ -138,14 +145,17 @@ internal fun MiniPlayer(
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .aspectRatio(PICTURE_SHAPE)
+                        .aspectRatio(phoneShape)
+                        .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                         .clickable(onClickLabel = "Watch the sites", onClick = onWatch),
                     contentAlignment = Alignment.Center
                 ) {
                     val picture = shot?.takeIf { shotOf == shown.key }
                     if (picture != null) {
-                        Image(picture, contentDescription = "${shown.name} now", contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.matchParentSize())
+                        // Full width, from the top of the page: a pane taller than the phone loses
+                        // only its bottom, never its sides.
+                        Image(picture, contentDescription = "${shown.name} now", contentScale = ContentScale.FillWidth, alignment = Alignment.TopCenter, modifier = Modifier.matchParentSize())
                     } else {
                         CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                     }
@@ -252,7 +262,7 @@ private fun CornerButton(icon: androidx.compose.ui.graphics.vector.ImageVector, 
 private fun StepArrow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, enabled: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
-            .size(width = 24.dp, height = 36.dp)
+            .size(width = 20.dp, height = 36.dp)
             .clickable(enabled = enabled, onClickLabel = label, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -266,12 +276,19 @@ private fun miniStep(activity: SiteActivity): String =
 
 private val MINI_FOUND = Regex("""Found (\d+) products?""")
 
-/** The window's width; the picture is a phone screen's shape, cut at the top of the page. */
-private val MINI_WIDTH = 150.dp
-private const val PICTURE_SHAPE = 3f / 4f
+/** The window's width, and the least it shrinks to on a short screen; its height follows the phone's shape. */
+private val MINI_WIDTH = 128.dp
+private val MIN_WIDTH = 96.dp
 
-/** The window's height, picture and caption, for keeping it on screen while dragged. */
-private val MINI_HEIGHT_GUESS = 250.dp
+/** The most of the chat's height the window takes. */
+private const val MAX_HEIGHT_SHARE = 0.6f
+
+/** The phone's width over height, held to the shapes of phones, held upright or folded open. */
+private const val MIN_SHAPE = 0.4f
+private const val MAX_SHAPE = 0.75f
+
+/** The caption under the picture: the site's name and step, between the arrows. */
+private val CAPTION_HEIGHT = 46.dp
 
 /** The gap to the chat's edges, and the room left for the message box under it at first. */
 private val EDGE = 8.dp
