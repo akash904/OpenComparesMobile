@@ -508,6 +508,9 @@
   // card says "… was removed. Undo", with no quantity) are not lines. Null on other pages.
   function amazonCartLines() {
     if (!/(^|\.)amazon\./i.test(location.hostname) || !/\/cart\b/i.test(location.pathname)) return null;
+    // Amazon Now's cart (/tez/browse/cart) is drawn like a quick-commerce site's, with plain
+    // steppers: the reader for every other site reads it.
+    if (/\/tez\//i.test(location.pathname)) return null;
     var out = [];
     var cards = document.querySelectorAll('[id^="sc-active-"][data-asin]');
     for (var i = 0; i < cards.length; i++) {
