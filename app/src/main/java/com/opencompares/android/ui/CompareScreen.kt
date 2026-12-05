@@ -218,6 +218,9 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
     var showChat by rememberSaveable { mutableStateOf(true) }
     var confirmReset by remember { mutableStateOf(false) }
     var showPastChats by remember { mutableStateOf(false) }
+    // A site's reading report, while the dialog asking to file it on GitHub is open: its name and text.
+    var reportFor by remember { mutableStateOf<Pair<String, String>?>(null) }
+    reportFor?.let { (name, report) -> ReadReportDialog(name, report, onDismiss = { reportFor = null }) }
     var chatMenuOpen by remember { mutableStateOf(false) }
     var showAutoMode by remember { mutableStateOf(false) }
     if (showAutoMode) {
@@ -586,7 +589,7 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                         } else null,
                         onReport = { key ->
                             val name = viewModel.providers.firstOrNull { it.key == key }?.displayName ?: key
-                            shareReadReport(context, name, viewModel.shopping.health.report(key, name, appVersion(context), android.os.Build.VERSION.RELEASE))
+                            reportFor = name to viewModel.shopping.health.report(key, name, appVersion(context), android.os.Build.VERSION.RELEASE)
                         }
                     )
                 }

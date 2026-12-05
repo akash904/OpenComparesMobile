@@ -295,16 +295,39 @@ fun troubleText(o: com.opencompares.android.shopping.ReadOutcome): String {
     return "Couldn't read its $what lately: it ${o.issue?.text ?: "didn't make sense"}. The site may have changed its page."
 }
 
+/** Where problems with the app are reported: its public GitHub issues. */
+private const val NEW_ISSUE_URL = "https://github.com/akash904/OpenComparesMobile/issues/new"
+
 /**
- * Hands a reading report to the share sheet: the shopper picks where it goes (mail, chat), and
- * sees it first. It holds counts and page shapes only, nothing about them or their carts.
+ * Asks the shopper to report a site the app couldn't read as a GitHub issue. The link opens a new
+ * issue with the [report] filled in, which they see before sending: counts and page shapes only,
+ * nothing about them or their carts.
  */
-fun shareReadReport(context: android.content.Context, siteName: String, report: String) {
-    val send = android.content.Intent(android.content.Intent.ACTION_SEND)
-        .setType("text/plain")
-        .putExtra(android.content.Intent.EXTRA_SUBJECT, "Open Compares: couldn't read $siteName")
-        .putExtra(android.content.Intent.EXTRA_TEXT, report)
-    context.startActivity(android.content.Intent.createChooser(send, "Send the report"))
+@Composable
+fun ReadReportDialog(siteName: String, report: String, onDismiss: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Report a problem with $siteName") },
+        text = {
+            Text(
+                "The app couldn't read $siteName's page, most likely because the site changed it. " +
+                    "Please report it on GitHub so it can be fixed. The issue opens with the details filled in: " +
+                    "counts and how the page is built, nothing about you or your carts. You can check it before you " +
+                    "send it. You'll need a GitHub account."
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onDismiss()
+                val url = NEW_ISSUE_URL +
+                    "?title=" + android.net.Uri.encode("Couldn't read $siteName") +
+                    "&body=" + android.net.Uri.encode("```\n$report\n```\n\nWhat were you doing when it happened? (optional)\n")
+                runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
+            }) { Text("Open GitHub") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Not now") } }
+    )
 }
 
 fun appVersion(context: android.content.Context): String =
