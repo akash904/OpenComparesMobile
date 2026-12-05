@@ -3556,12 +3556,17 @@ class ShoppingSession(
      */
     private suspend fun searchOnce(driver: PaneDriver, key: String, query: String): PageOffers? {
         val url = driver.searchUrl(key, query) ?: return null
+        // A page that stays blank (Zepto now and then draws nothing) is loaded once more, sooner
+        // than waiting out every read and handing the agent an empty page to search again for.
+        var reloadedBlank = false
         for (attempt in 0..OTHER_STORE_RELOADS) {
             val loadsBefore = driver.loads(key)
             driver.navigate(key, url)
             withTimeoutOrNull(PAGE_LOAD_TIMEOUT_MS) { snapshotFlow { driver.loads(key) }.first { it > loadsBefore } }
             var raw: PageOffers? = null
             var last: PageOffers? = null
+            var blankReads = 0
+            var reloadBlank = false
             for (read in 0 until MAX_READS) {
                 delay(READ_INTERVAL_MS)
                 val now = (reader.read(key, driver.view(key), hints.cardFor(key)) as? PaneReadResult.Read)?.page
@@ -3571,6 +3576,16 @@ class ShoppingSession(
                     raw = now
                     break
                 }
+                blankReads = if (now != null && ReadChecks.search(now)?.code == "blank") blankReads + 1 else 0
+                if (blankReads >= BLANK_READS && !reloadedBlank && attempt < OTHER_STORE_RELOADS) {
+                    reloadBlank = true
+                    break
+                }
+            }
+            if (reloadBlank) {
+                reloadedBlank = true
+                Log.i(TAG, "$key '$query': blank page, loading again")
+                continue
             }
             if (raw == null) {
                 if (debugLog) Log.d(TAG, "$key '$query': unsettled, ${last?.offers?.size} offers")
@@ -3749,6 +3764,8 @@ class ShoppingSession(
         private const val PANE_WAIT_MS = 5_000L
         private const val PANE_POLL_MS = 200L
         private const val READ_INTERVAL_MS = 1_500L
+        /** Reads in a row of a blank page before it is loaded again (about 6 s after it loaded). */
+        private const val BLANK_READS = 4
         private const val MAX_READS = 8
         /** Results enough for a search page whose top stays put to count as ready while more still draw. */
         private const val SETTLED_ENOUGH = 12
