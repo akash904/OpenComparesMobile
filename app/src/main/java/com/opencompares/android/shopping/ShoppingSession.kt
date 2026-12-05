@@ -328,6 +328,12 @@ class ShoppingSession(
     /** Carts whose added items were taken out again, so they aren't taken out twice. */
     val takenOut = mutableStateListOf<SiteCart>()
 
+    /**
+     * True when the app took its adds back out of this very cart (a bills card's): by identity,
+     * since a later fill can leave a cart that looks just the same and is still in.
+     */
+    fun wasTakenOut(cart: SiteCart): Boolean = takenOut.any { it === cart }
+
     private var currentWork by mutableStateOf<ShoppingWork>(ShoppingWork.Idle)
 
     var work: ShoppingWork
@@ -2057,7 +2063,13 @@ class ShoppingSession(
             ChatJson.list(chat.optJSONArray("cartContents"), ChatJson::contents).forEach { cartContents[it.providerKey] = it }
             changedCarts.addAll(ChatJson.strings(chat.optJSONArray("changedCarts")))
         }
-        takenOut.addAll(ChatJson.list(chat.optJSONArray("takenOut"), ChatJson::cart))
+        // Taken-out carts are known by identity: each kept one is the card's cart it equals, the
+        // earliest not used yet (a later card can hold an equal cart that is still in).
+        val cardCarts = shown.filterIsInstance<ChatEntry.CartCard>().flatMap { it.comparison.carts }
+        val used = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<SiteCart, Boolean>())
+        ChatJson.list(chat.optJSONArray("takenOut"), ChatJson::cart).forEach { saved ->
+            cardCarts.firstOrNull { it == saved && it !in used }?.let { used += it; takenOut += it }
+        }
         takenOff = ChatJson.list(chat.optJSONArray("takenOff")) { t ->
             TakenOff(ChatJson.item(t.getJSONObject("item")), t.optJSONObject("plan")?.let(ChatJson::plan), if (t.isNull("cardId")) null else t.optLong("cardId"))
         }
@@ -2654,10 +2666,14 @@ class ShoppingSession(
         )
     }
 
-    /** What's wrong with a site's cart after a fill or a fresh look at it, in words, or null. */
-    private fun cartProblem(name: String, added: List<AddedItem>, bill: Bill?, emptied: Boolean): String? = when {
+    /**
+     * What's wrong with a site's cart after a fill or a fresh look at it, in words, or null.
+     * [tookOut]: the app took its adds back out of this cart, so an item missing is no problem.
+     */
+    private fun cartProblem(name: String, added: List<AddedItem>, bill: Bill?, emptied: Boolean, tookOut: Boolean = false): String? = when {
         added.all { it.problem == LOGIN_PROBLEM } -> "$name wants you to log in before it lets you add to its cart."
         added.all { it.problem == LOCATION_PROBLEM } -> "$name wants a delivery address first. Set it with Set up in Your sites."
+        tookOut && added.none { it.inCart > 0 } -> null
         added.none { it.inCart > 0 } -> "Nothing could be added to $name's cart."
         emptied -> "$name's cart came up empty: as a guest it can drop items when it asks you to log in. Log in on $name to use its cart."
         bill == null -> "Couldn't read the bill on $name's cart page."
@@ -2678,12 +2694,15 @@ class ShoppingSession(
             try {
                 work = ShoppingWork.Carting(name, "checking the cart", 0, 0)
                 driver.showAllPanes()
+                val tookOut = wasTakenOut(cart)
                 val (fresh, read) = recheckCard(driver, entryId, cart)
                 val units = fresh.items.sumOf { it.inCart }
                 add {
                     ChatEntry.FromAssistant(
                         it,
                         when {
+                            tookOut && fresh.bill != null && units == 0 ->
+                                "Checked $name's cart again: what the app added is out, ${formatRupees(fresh.bill.toPay)} to pay for what's left."
                             fresh.bill != null -> "Checked $name's cart again: ${fresh.items.count { a -> a.inCart > 0 }} of ${fresh.items.size} " +
                                 "items in it, ${formatRupees(fresh.bill.toPay)} to pay."
                             read?.empty == true -> "Checked $name's cart again: it's empty."
@@ -2710,6 +2729,9 @@ class ShoppingSession(
     private suspend fun recheckCard(driver: PaneDriver, entryId: Long, cart: SiteCart): Pair<SiteCart, BillRead?> {
         val site = cart.providerKey
         val name = driver.siteName(site)
+        // The app took its own adds back out of this cart (Remove what was added): what isn't
+        // there now was taken out on purpose, not left out by the site.
+        val tookOut = wasTakenOut(cart)
         val (fresh, read) = lockOf(site).withLock {
                     siteActivity[site] = SiteActivity("Checking the cart", SiteActivity.State.Working)
                     val present = inCartNow(driver, site, cart.items.map { it.offer })
@@ -2720,6 +2742,7 @@ class ShoppingSession(
                             inCart = have,
                             problem = when {
                                 have >= a.wanted -> null
+                                tookOut && have < a.wanted -> if (have == 0) TAKEN_OUT_PROBLEM else "Taken out: $have of ${a.wanted} left in the cart."
                                 a.problem != null -> a.problem
                                 have == 0 -> "Not in the cart."
                                 else -> "Only $have of ${a.wanted} in the cart."
@@ -2731,7 +2754,13 @@ class ShoppingSession(
                     val bill = read?.bill
                     val onPage = if (bill != null) unitsOnPage(driver, site) else null
                     val before = onPage?.let { (it - items.sumOf { a -> a.addedByApp }).coerceAtLeast(0) } ?: cart.itemsBefore
-                    SiteCart(site, items, bill, before, cartProblem(name, items, bill, read?.empty == true)) to read
+                    SiteCart(site, items, bill, before, cartProblem(name, items, bill, read?.empty == true, tookOut)) to read
+                }
+                // The card's cart, read again, is still the one the app emptied of its adds; the
+                // old one is on no card any more, so it can't be mistaken for another card's.
+                if (tookOut) {
+                    takenOut.removeAll { it === cart }
+                    takenOut += fresh
                 }
                 siteActivity[site] = filled(fresh)
                 // Units the first look missed were the app's own adds, so they count as its.
@@ -3808,6 +3837,8 @@ class ShoppingSession(
         private const val MAX_EMPTY_PRESSES = 60
         private const val CART_SCRIPT = "cart_actions.js"
         private const val LOGIN_PROBLEM = "The site asked you to log in."
+        /** An item the app put in a cart and took back out, as the shopper asked. */
+        private const val TAKEN_OUT_PROBLEM = "Taken out, as you asked."
         private const val LOCATION_PROBLEM = "The site asked for a delivery address."
         private const val BILL_SCRIPT = "bill_reader.js"
         /** Prices on quick-commerce sites change often; older results are searched again. */

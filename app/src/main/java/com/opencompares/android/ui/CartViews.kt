@@ -230,9 +230,16 @@ fun CartQuestionDialog(
     onAnswer: (CartDecision?) -> Unit
 ) {
     val addAnyway = remember { mutableStateListOf<Pair<String, Int>>() }
+    // Ticked to begin with: lines the shopper asked to take out (a move), and units the app put in
+    // itself. The shopper's own lines that only don't match the list start unticked: they tick
+    // the ones to take out, so a quick Continue never removes something they chose.
     val takeOut = remember {
         mutableStateListOf<Pair<String, String>>().apply {
-            question.plans.forEach { p -> p.takeOut.forEach { (line, _) -> add(p.providerKey to line.name) } }
+            question.plans.forEach { p ->
+                p.takeOut.forEach { (line, units) ->
+                    if (line.name !in p.matching || units <= line.appUnits) add(p.providerKey to line.name)
+                }
+            }
         }
     }
     val anyTakeOut = question.plans.any { it.takeOut.isNotEmpty() }
@@ -282,7 +289,14 @@ fun CartQuestionDialog(
                                         },
                                         style = MaterialTheme.typography.bodyMedium
                                     )
-                                    Hint(if (line.appUnits == 0) "You added this" else if (line.shopperUnits == 0) "The app added this" else "Part added by you")
+                                    Hint(
+                                        when {
+                                            line.shopperUnits == 0 -> "The app added this"
+                                            line.name !in plan.matching -> if (line.appUnits == 0) "You added this" else "Part added by you"
+                                            line.appUnits == 0 -> "You added this; tick to take it out"
+                                            else -> "Part added by you; tick to take it out"
+                                        }
+                                    )
                                 }
                             }
                         }

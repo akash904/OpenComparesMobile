@@ -324,7 +324,7 @@ fun ShoppingChat(
                             onOpenCart = onOpenCart,
                             onEmptyAdded = onEmptyAdded,
                             onEmptyCarts = onEmptyCarts,
-                            takenOut = { it in session.takenOut },
+                            takenOut = session::wasTakenOut,
                             // Only the newest bills can be split; older carts may have changed since.
                             onKeepPlan = if (entry.id == lastCartId && work == ShoppingWork.Idle) onKeepPlan else null,
                             onCheckAgain = { cart -> onCheckCartAgain(entry.id, cart) }
