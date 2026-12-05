@@ -1558,6 +1558,35 @@ class ShoppingSession(
     }
 
     /**
+     * The product view's "Open on site" for a listing with no page of its own: Amazon Now shows
+     * a product over its search, with all its pictures and details. Searches [site] in its pane
+     * as the listing was found ([search] if that isn't known) and taps the product's card, as the
+     * shopper would. If the card doesn't turn up, the search stays on screen. Adds nothing.
+     */
+    fun showOnSite(driver: PaneDriver, site: String, offer: Offer, search: String) {
+        if (work != ShoppingWork.Idle) return
+        val url = driver.searchUrl(site, book.queryOf(site, offer) ?: search) ?: return
+        scope.launch {
+            lockOf(site).withLock {
+                val loadsBefore = driver.loads(site)
+                driver.navigate(site, url)
+                withTimeoutOrNull(PAGE_LOAD_TIMEOUT_MS) { snapshotFlow { driver.loads(site) }.first { it > loadsBefore } }
+                for (attempt in 0 until OPEN_CARD_READS) {
+                    delay(OPEN_CARD_INTERVAL_MS)
+                    // The price tells sizes apart; a price changed since, only the name. The last
+                    // tries tap a card whose buttons never looked ready.
+                    val tapped = cardAction(
+                        driver, site, offer, "open",
+                        matchPrice = attempt < OPEN_CARD_READS / 2,
+                        force = attempt >= OPEN_CARD_READS - 2
+                    )
+                    if (tapped?.found == true && tapped.live) break
+                }
+            }
+        }
+    }
+
+    /**
      * show_results: the agent's picks and recommendation as the prices card; returns a summary for
      * the agent. When an item has no pick on a site it searched with one phrasing only, the agent
      * is told once, so "not found" isn't said after a single search.
@@ -3969,6 +3998,9 @@ class ShoppingSession(
         private const val TAP_MS = 80L
         /** Reads while a card isn't live yet; Flipkart's list can take 15 s after loading to settle. */
         private const val LIVE_WAIT_READS = 12
+        /** Looks for a product's card to open it, about 8 s in all; a card is tapped once seen twice. */
+        private const val OPEN_CARD_READS = 10
+        private const val OPEN_CARD_INTERVAL_MS = 800L
         private const val LOGIN_RETRY_DELAY_MS = 2_500L
         /** Time for a site to update after a tap on ADD, + or -. */
         private const val STEP_DELAY_MS = 1_500L

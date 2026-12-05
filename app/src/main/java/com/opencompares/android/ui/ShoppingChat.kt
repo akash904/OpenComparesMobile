@@ -109,6 +109,8 @@ fun ShoppingChat(
     onSignIn: () -> Unit,
     onFindPrices: () -> Unit,
     onOpenOffer: (providerKey: String, url: String) -> Unit,
+    /** Shows a product with no page of its own on its site, from a search for [search] there. */
+    onShowOnSite: (providerKey: String, offer: Offer, search: String) -> Unit,
     /** Reads a product's page for the product view. */
     onReadPage: (providerKey: String, offer: Offer) -> Unit,
     /** Fills these sites' carts with the result; the mode says what happens to what they hold already. */
@@ -170,10 +172,11 @@ fun ShoppingChat(
             details = link?.let { session.productPages[it] },
             reading = link != null && session.readingPage == link,
             onRead = if (idle && link != null) { { onReadPage(v.option.providerKey, v.option.offer) } } else null,
-            onOpenOnSite = if (idle && link != null) {
+            onOpenOnSite = if (idle) {
                 {
                     viewing = null
-                    onOpenOffer(v.option.providerKey, link)
+                    if (link != null) onOpenOffer(v.option.providerKey, link)
+                    else onShowOnSite(v.option.providerKey, v.option.offer, v.plan.item.search)
                 }
             } else null,
             // As the card is now: a product put in use since the view opened shows as in use.

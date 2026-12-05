@@ -37,6 +37,10 @@ class ListingBook {
 
     operator fun get(id: String): Listing? = byId[id.trim().uppercase()]
 
+    /** The search that found this listing on [site], if it has an id. */
+    fun queryOf(site: String, offer: Offer): String? =
+        byKey["$site|${offer.name.lowercase()}|${offer.price}"]?.let { byId[it]?.query }
+
     /** Every listing given an id so far, in order. */
     val all: List<Listing> get() = byId.values.toList()
 

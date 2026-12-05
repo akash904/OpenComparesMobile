@@ -471,6 +471,15 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
         if (fullScreen || fullScreenPane != null) fullScreenPane = key
     }
 
+    /**
+     * Shows a product with no page of its own on its site, full screen: searched for there, and
+     * its card tapped (Amazon Now shows it over the search).
+     */
+    fun showOnSite(store: PaneWebViewStore, key: String, offer: Offer, search: String) {
+        shopping.showOnSite(paneDriver(store), key, offer, search)
+        fullScreenPane = key
+    }
+
     /** Reads a product's page for the chat's product view. */
     fun readProductPage(store: PaneWebViewStore, key: String, offer: Offer) {
         shopping.readPage(paneDriver(store), key, offer)

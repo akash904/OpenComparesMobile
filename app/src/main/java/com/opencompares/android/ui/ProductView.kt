@@ -131,9 +131,8 @@ fun ProductView(
             }
             // What can be done with it, before the long page text.
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (offer.link != null) {
-                    OutlinedButton(onClick = { onOpenOnSite?.invoke() }, enabled = onOpenOnSite != null) { Text("Open on $siteName") }
-                }
+                // Without a page of its own (Amazon Now), it opens over the site's search.
+                OutlinedButton(onClick = { onOpenOnSite?.invoke() }, enabled = onOpenOnSite != null) { Text("Open on $siteName") }
                 if (inUse) {
                     Text("In use for $itemName", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 } else if (onUse != null) {
@@ -143,7 +142,7 @@ fun ProductView(
             if (onFindElsewhere != null) {
                 TextButton(onClick = onFindElsewhere) { Text("Find on other sites") }
             }
-            if (offer.link != null && onOpenOnSite == null) {
+            if (onOpenOnSite == null) {
                 Text(
                     "Opening it on the site waits until the app has finished in the sites.",
                     style = MaterialTheme.typography.bodySmall,
@@ -160,7 +159,10 @@ fun ProductView(
                     Spacer(Modifier.width(10.dp))
                     Text("Reading the page on $siteName…", style = MaterialTheme.typography.bodyMedium)
                 }
-                offer.link == null -> Text("This listing has no product page.", style = MaterialTheme.typography.bodySmall)
+                offer.link == null -> Text(
+                    "$siteName has no page for it to read here. Open on $siteName shows its pictures and details there.",
+                    style = MaterialTheme.typography.bodySmall
+                )
                 else -> Column {
                     OutlinedButton(onClick = { onRead?.invoke() }, enabled = onRead != null) { Text("Read the product page") }
                     Text(

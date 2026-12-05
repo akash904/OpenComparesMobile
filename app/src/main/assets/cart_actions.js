@@ -6,7 +6,8 @@
  * waits between runs so the site can update. It never goes near checkout or payment.
  *
  * Called with {mode: "find" | "add" | "plus" | "minus" | "variant" | "confirm" | "lines" | "items" | "removeOne" |
- * "page" | "pageAdd", name, price, force}.
+ * "page" | "pageAdd" | "open", name, price, force}.
+ * "open" taps the card's name to show the product, for sites that show it over the search.
  * "items" reads each cart line's name, count, price, pack size and link: {lines: [...], units}.
  * force presses even when the card doesn't look live yet, after the app has waited long enough.
  * "lines" and "removeOne" work on a cart page without a name: they count every line's items,
@@ -866,6 +867,29 @@
   if (document.readyState === "complete") window.__ocMarkedLoaded = true;
   card.setAttribute("data-oc-seen", "1");
   var ready = args.force || (seen && settled() && live(add || (step && (step.plus || step.minus))));
+
+  // "open" taps the card's name, as a finger would, for sites whose products have no page of
+  // their own and open over the search instead (Amazon Now). Never its ADD or stepper.
+  if (args.mode === "open") {
+    var opened = false;
+    if (ready) {
+      var named = null;
+      var want = norm(args.name);
+      var inside = card.querySelectorAll("*");
+      for (var q = 0; q < inside.length; q++) {
+        var t = inside[q];
+        if (t.closest("button") || (add && add.contains(t)) || (step && ((step.plus && step.plus.contains(t)) || (step.minus && step.minus.contains(t))))) continue;
+        // The innermost box holding just the name.
+        if (norm(t.textContent) === want && (!named || named.contains(t))) named = t;
+      }
+      var target = named || card.querySelector("img") || card;
+      if (target.scrollIntoView) target.scrollIntoView({ block: "center" });
+      press(target);
+      opened = true;
+    }
+    return JSON.stringify({ found: true, live: opened, count: count, canAdd: false, canPlus: false, outOfStock: false });
+  }
+
   if (ready) {
     if (args.mode === "add" && add) press(add);
     else if (args.mode === "plus" && step && step.plus) press(step.plus);
