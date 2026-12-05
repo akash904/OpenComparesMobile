@@ -13,9 +13,19 @@ import kotlin.math.abs
  */
 object FirstLook {
 
-    fun result(items: List<WantedItem>, pages: List<Pair<String, PageOffers>>, siteKeys: List<String>): BasketResult? {
+    /**
+     * [earlier]: the checked prices shown before, if any. An item this run found nothing for yet
+     * (often one it isn't searching at all, as when one item was added to the list) keeps its
+     * picks from there, so the first look is for the whole list, not just the new item.
+     */
+    fun result(
+        items: List<WantedItem>,
+        pages: List<Pair<String, PageOffers>>,
+        siteKeys: List<String>,
+        earlier: BasketResult? = null
+    ): BasketResult? {
         if (items.isEmpty()) return null
-        val plans = items.map { item ->
+        val fresh = items.map { item ->
             val words = CartPlanner.words(item.name)
             val want = Quantity.parse(item.want)
             val options = siteKeys.mapNotNull { site ->
@@ -31,7 +41,14 @@ object FirstLook {
             val cheapest = options.firstOrNull()?.cost
             ItemPlan(item, options.filter { cheapest == null || it.cost <= cheapest * OUTLIER_TIMES }, null)
         }
-        if (plans.none { it.options.isNotEmpty() }) return null
+        // Nothing found this run is a first look only once something is.
+        if (fresh.none { it.options.isNotEmpty() }) return null
+        val plans = fresh.map { plan ->
+            if (plan.options.isNotEmpty()) return@map plan
+            // The same item as before: same name, size and count, so the checked picks still fit.
+            val before = earlier?.items?.firstOrNull { it.item == plan.item }
+            if (before == null || before.options.isEmpty()) plan else plan.copy(options = before.options.filter { it.providerKey in siteKeys })
+        }
         return BasketResult(plans, siteKeys)
     }
 

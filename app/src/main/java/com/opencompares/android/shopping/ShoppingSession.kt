@@ -8,6 +8,7 @@ import android.webkit.WebView
 import androidx.compose.runtime.getValue
 import kotlin.math.abs
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -339,14 +340,31 @@ class ShoppingSession(
     var work: ShoppingWork
         get() = currentWork
         private set(value) {
+            if (currentWork == ShoppingWork.Idle && value != ShoppingWork.Idle) busySince = SystemClock.elapsedRealtime()
             currentWork = value
-            // The panes' captions belong to the run that just ended.
-            if (value == ShoppingWork.Idle) siteActivity.clear()
+            // The panes' captions and the half-written reply belong to the run that just ended.
+            if (value == ShoppingWork.Idle) {
+                siteActivity.clear()
+                liveReply = null
+                liveThought = null
+            }
             busyNow.value = value != ShoppingWork.Idle
             ShoppingRunService.status.value = value.describe()
         }
 
     private val busyNow = MutableStateFlow(false)
+
+    /** When the current run started, as [SystemClock.elapsedRealtime], for the time shown beside its progress. */
+    var busySince by mutableLongStateOf(0L)
+        private set
+
+    /** The agent's reply as it is being written, shown as it streams in; null when none is coming. */
+    var liveReply by mutableStateOf<String?>(null)
+        private set
+
+    /** What the agent is thinking about in its current turn, in a few words; null when unknown. */
+    var liveThought by mutableStateOf<String?>(null)
+        private set
 
     /**
      * True while a run works in the sites, as a plain flow: it is followed while the app is out
@@ -855,24 +873,36 @@ class ShoppingSession(
                         else -> "Deciding the next step…"
                     }
                 )
-                // The searches are back: show what they found while the agent checks.
-                if ("search_site" in lastBatch && !run.drafted && run.shown == null) showFirstLook(driver, run)
                 // Under the sites, only the progress line shows: it carries the first look too.
                 run.firstLook?.takeIf { run.shown == null }?.let { look ->
                     (work as? ShoppingWork.Acting)?.let { work = ShoppingWork.Acting(it.text + "\n" + look) }
                 }
                 lastBatch.clear()
-                chatGpt.turn(ShoppingAgent.INSTRUCTIONS, input, definitions, effort = ShoppingAgent.EFFORT).also {
+                // What the agent writes shows as it comes, rather than all at once at the end, and
+                // while it thinks, what it is thinking about.
+                liveThought = null
+                chatGpt.turn(
+                    ShoppingAgent.INSTRUCTIONS, input, definitions,
+                    onDelta = { so -> liveReply = ShoppingAgent.plainText(so).ifEmpty { null } },
+                    effort = ShoppingAgent.EFFORT,
+                    onThinking = { so -> ThoughtHeadline.of(so)?.let { liveThought = it } }
+                ).also {
                     if (debugLog) Log.d(TAG, "agent turn: ${it.items.joinToString { i -> i.optString("type") + ":" + i.optString("name") + i.optString("arguments").take(2000) }}")
                 }
             },
             afterTools = { run.photos.also { run.photos = emptyList() } },
             stopNow = { run.question != null }
         )
+        // The tool calls under way: a turn's searches run side by side, so the line says all of them.
+        val running = mutableListOf<AgentStep>()
         val result = loop.run(agentInput) { step ->
             if (step.output.isEmpty()) {
-                work = ShoppingWork.Acting(stepText(driver, step))
+                running += step
+                work = ShoppingWork.Acting(runningText(driver, running))
             } else {
+                // The finished call carries the same arguments object as when it started.
+                running.removeAll { it.args === step.args }
+                if (running.isNotEmpty()) work = ShoppingWork.Acting(runningText(driver, running))
                 lastBatch += step.tool
                 val found = runCatching { JSONObject(step.output).optJSONArray("listings")?.length() }.getOrNull()
                 if (step.tool == "search_site") listings += found ?: 0
@@ -881,6 +911,8 @@ class ShoppingSession(
             }
         }
         val reply = ShoppingAgent.plainText(result.text)
+        // The reply is a message now, not a half-written one.
+        liveReply = null
         val asked = run.question
         when {
             // The question is the reply, with its answers as buttons.
@@ -941,23 +973,31 @@ class ShoppingSession(
         var question: Pair<String, List<String>>? = null
         /** Every page its searches read, by site key, for the first look. */
         val pages = mutableListOf<Pair<String, PageOffers>>()
-        /** True once the first look was shown (or had nothing to show). */
-        var drafted = false
         /** The first look in a few words, for the progress line while the agent checks. */
         var firstLook: String? = null
     }
 
     /**
-     * Once the searches are back and before the agent's card: each item's cheapest listing by
-     * name and size on each site, as a card marked "first look", which the agent's card replaces.
+     * As each search comes back and before the agent's card: each item's cheapest listing by name
+     * and size on each site searched so far, as a card marked "first look". It grows in place as
+     * more sites come back, so the shopper sees prices from the first site on; the agent's card
+     * replaces it.
      */
-    private fun showFirstLook(driver: PaneDriver, run: AgentRun) {
-        run.drafted = true
-        val result = FirstLook.result(list, run.pages, driver.siteKeys) ?: return
+    private fun updateFirstLook(driver: PaneDriver, run: AgentRun) {
+        if (run.shown != null) return
+        val result = FirstLook.result(list, run.pages, driver.siteKeys, lastResult) ?: return
         run.firstLook = result.bestSingleSite?.let { "First look: ${driver.siteName(it.providerKey)} ${formatRupees(it.subtotal)}, not checked yet" }
-        shownCard?.let { old -> entries.removeAll { it.id == old } }
-        shownCard = nextId
-        add { ChatEntry.ResultCard(it, result, run.walls.map(driver::siteName), emptyList(), draft = true) }
+        val card = ChatEntry.ResultCard(0, result, run.walls.map(driver::siteName), emptyList(), draft = true)
+        val at = shownCard?.let { id -> entries.indexOfFirst { it.id == id } } ?: -1
+        val old = entries.getOrNull(at) as? ChatEntry.ResultCard
+        if (old?.draft == true) {
+            // The same card, so the chat doesn't jump.
+            entries[at] = card.copy(id = old.id)
+        } else {
+            shownCard?.let { id -> entries.removeAll { it.id == id } }
+            shownCard = nextId
+            add { card.copy(id = it) }
+        }
     }
 
     /** update_list: the list as the agent now has it, shown as the list card with what changed. */
@@ -1395,6 +1435,22 @@ class ShoppingSession(
         else -> "Working…"
     }
 
+    /**
+     * What the agent's tool calls under way are doing, for the progress line: searches side by side
+     * as one line ("Searching Blinkit, Zepto and Instamart for “atta”…"), else the latest call.
+     */
+    private fun runningText(driver: PaneDriver, running: List<AgentStep>): String {
+        val searches = running.filter { it.tool == "search_site" }
+        if (searches.size < 2) return stepText(driver, running.last())
+        val sites = searches.map { it.args.optString("site") }.distinct()
+        val queries = searches.map { it.args.optString("query") }.distinct()
+        val where = if (sites.size <= MAX_SITES_NAMED) joinNames(sites) else "${sites.size} sites"
+        return "Searching $where" + (queries.singleOrNull()?.let { " for “$it”" } ?: "") + "…"
+    }
+
+    private fun joinNames(names: List<String>): String =
+        if (names.size <= 1) names.joinToString() else names.dropLast(1).joinToString() + " and " + names.last()
+
     private fun stringsOf(array: JSONArray?): List<String> =
         (0 until (array?.length() ?: 0)).mapNotNull { array!!.optString(it).trim().ifEmpty { null } }
 
@@ -1418,7 +1474,10 @@ class ShoppingSession(
             }
         }
         if (page?.needsLogin == true || page?.needsLocation == true) walls += key
-        page?.let { run.pages += key to it }
+        page?.let {
+            run.pages += key to it
+            updateFirstLook(driver, run)
+        }
         return ShoppingAgent.listings(driver.siteName(key), query, page, key, book)
     }
 
@@ -3897,6 +3956,9 @@ class ShoppingSession(
         private const val MORE_SWIPES = 3
         /** Presses of a product page's Add to cart, while the page shows no add. */
         private const val PAGE_ADD_PRESSES = 2
+
+        /** Searches side by side are named on the progress line up to this many sites, then counted. */
+        private const val MAX_SITES_NAMED = 3
         /** Loads of a search again when it showed only the site's other store (Flipkart Minutes). */
         private const val OTHER_STORE_RELOADS = 2
         /** Rounds of [MORE_SWIPES] at most, while too few of a site's own results show. */

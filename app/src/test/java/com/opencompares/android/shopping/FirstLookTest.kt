@@ -47,6 +47,21 @@ class FirstLookTest {
     }
 
     @Test
+    fun anItemNotSearchedThisTimeKeepsItsCheckedPicks() {
+        // Sugar was checked before; this run searched only the oil just added to the list.
+        val checkedSugar = ItemOption("blinkit", offer("Madhur Pure Sugar", 62.0, "1 kg"), 1)
+        val earlier = BasketResult(listOf(ItemPlan(sugar, listOf(checkedSugar), null)), listOf("blinkit", "zepto"))
+        val pages = listOf(page("blinkit", offer("Fortune Sunflower Oil", 160.0, "1 l")))
+        val result = FirstLook.result(listOf(sugar, oil), pages, listOf("blinkit", "zepto"), earlier)!!
+        assertEquals(listOf(checkedSugar), result.items[0].options)
+        assertEquals("blinkit", result.bestSingleSite?.providerKey)
+        // A changed item (another size) doesn't take the old picks.
+        val moreSugar = sugar.copy(want = "5 kg", search = "sugar 5 kg")
+        val changed = FirstLook.result(listOf(moreSugar, oil), pages, listOf("blinkit", "zepto"), earlier)!!
+        assertTrue(changed.items[0].options.isEmpty())
+    }
+
+    @Test
     fun aPickManyTimesDearerThanAnotherSitesIsLeftOut() {
         val maggi = WantedItem("Maggi masala noodles", "maggi masala 70 g", "70 g", 1, id = 3)
         val result = FirstLook.result(

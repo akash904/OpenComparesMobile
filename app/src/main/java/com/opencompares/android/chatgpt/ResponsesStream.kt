@@ -5,6 +5,8 @@ import org.json.JSONObject
 /** One meaningful event from a streamed /v1/responses call. */
 sealed interface StreamEvent {
     data class TextDelta(val text: String) : StreamEvent
+    /** A piece of the summary of the model's reasoning, when one was asked for. */
+    data class ThinkingDelta(val text: String) : StreamEvent
     data object Completed : StreamEvent
     data class Failed(val code: String?, val message: String?) : StreamEvent
 }
@@ -42,6 +44,9 @@ class SseParser {
         val json = runCatching { JSONObject(payload) }.getOrNull() ?: return null
         return when (json.optString("type")) {
             "response.output_text.delta" -> StreamEvent.TextDelta(json.optString("delta"))
+            "response.reasoning_summary_text.delta" -> StreamEvent.ThinkingDelta(json.optString("delta"))
+            // A new part of the summary starts on a line of its own.
+            "response.reasoning_summary_part.added" -> StreamEvent.ThinkingDelta("\n\n")
             "response.output_item.done" -> {
                 json.optJSONObject("item")?.let { outputItems += it }
                 null

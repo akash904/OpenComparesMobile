@@ -219,23 +219,39 @@ class ChatGptAccount private constructor(private val appContext: Context) {
         tools: JSONArray,
         onDelta: (String) -> Unit = {},
         /** How much the model thinks first ("low" is quicker); dropped for a model that won't take it. */
-        effort: String? = null
+        effort: String? = null,
+        /** Hears a summary of the model's thinking as it comes; dropped for a model that won't give one. */
+        onThinking: ((String) -> Unit)? = null
     ): ResponseTurn {
         val token = accessToken()
         val model = chooseModel(token, refresh = false)
+        val thinking = onThinking?.takeUnless { model in noSummary }
         val asked = effort?.takeUnless { model in noEffort }
         return try {
-            client.streamTurn(token, model, input, instructions, tools, onDelta, asked)
+            client.streamTurn(token, model, input, instructions, tools, onDelta, asked, thinking)
         } catch (e: Exception) {
-            if (asked == null || e is kotlinx.coroutines.CancellationException || e.message?.contains("reasoning", ignoreCase = true) != true) throw e
-            // This model doesn't take a reasoning effort: ask without one, now and from now on.
-            noEffort += model
-            client.streamTurn(token, model, input, instructions, tools, onDelta, null)
+            if (e is kotlinx.coroutines.CancellationException || e.message?.contains("reasoning", ignoreCase = true) != true) throw e
+            when {
+                // A summary is the extra: drop it first, now and from now on.
+                thinking != null -> {
+                    noSummary += model
+                    turn(instructions, input, tools, onDelta, effort, onThinking)
+                }
+                asked != null -> {
+                    // This model doesn't take a reasoning effort: ask without one, now and from now on.
+                    noEffort += model
+                    client.streamTurn(token, model, input, instructions, tools, onDelta, null)
+                }
+                else -> throw e
+            }
         }
     }
 
     /** Models that refused a reasoning effort, so it isn't sent to them again. */
     private val noEffort = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    /** Models that refused to summarize their reasoning, so it isn't asked of them again. */
+    private val noSummary = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     /** The saved model if the plan still offers it, else the plan's first listed model. */
     private suspend fun chooseModel(token: String, refresh: Boolean): String {

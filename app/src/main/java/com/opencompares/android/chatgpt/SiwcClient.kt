@@ -128,7 +128,9 @@ class SiwcClient {
         tools: JSONArray? = null,
         onDelta: (String) -> Unit = {},
         /** How much the model thinks before answering ("low", "medium", "high"); null for the model's default. */
-        effort: String? = null
+        effort: String? = null,
+        /** Hears a summary of the model's reasoning so far as it comes; null asks for no summary. */
+        onThinking: ((String) -> Unit)? = null
     ): ResponseTurn = withContext(Dispatchers.IO) {
         val body = JSONObject()
             .put("model", model)
@@ -136,7 +138,12 @@ class SiwcClient {
             .put("store", false)
             .put("stream", true)
         if (instructions != null) body.put("instructions", instructions)
-        if (effort != null) body.put("reasoning", JSONObject().put("effort", effort))
+        if (effort != null || onThinking != null) {
+            body.put("reasoning", JSONObject().apply {
+                if (effort != null) put("effort", effort)
+                if (onThinking != null) put("summary", "auto")
+            })
+        }
         if (tools != null && tools.length() > 0) {
             body.put("tools", tools)
             body.put("tool_choice", "auto")
@@ -154,6 +161,7 @@ class SiwcClient {
         if (conn.responseCode !in 200..299) throw errorFrom(conn)
 
         val text = StringBuilder()
+        val thinking = StringBuilder()
         val parser = SseParser()
         var completed = false
         BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
@@ -164,6 +172,10 @@ class SiwcClient {
                     is StreamEvent.TextDelta -> {
                         text.append(event.text)
                         withContext(Dispatchers.Main) { onDelta(text.toString()) }
+                    }
+                    is StreamEvent.ThinkingDelta -> if (onThinking != null) {
+                        thinking.append(event.text)
+                        withContext(Dispatchers.Main) { onThinking(thinking.toString()) }
                     }
                     StreamEvent.Completed -> completed = true
                     is StreamEvent.Failed -> throw SiwcApiException(200, event.code, event.message)

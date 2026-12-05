@@ -27,7 +27,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Visibility
@@ -51,6 +53,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableLongStateOf
+import android.os.SystemClock
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -61,6 +66,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
@@ -235,7 +241,8 @@ fun ShoppingChat(
         )
     }
 
-    LaunchedEffect(session.entries.size, work) {
+    // Also when a reply starts to stream in, or another site starts: what is new is at the end.
+    LaunchedEffect(session.entries.size, work, session.liveReply != null, session.siteActivity.size) {
         val count = listState.layoutInfo.totalItemsCount
         if (count > 0) listState.animateScrollToItem(count - 1)
     }
@@ -365,8 +372,26 @@ fun ShoppingChat(
                         }
                     }
                 }
+                // The reply as it is written, before it is a message.
+                session.liveReply?.let { text ->
+                    item(key = "live-reply") { Bubble(text, fromUser = false) }
+                }
                 if (work != ShoppingWork.Idle) {
-                    item(key = "work") { WorkRow(work, onStop = session::stop, compact = compact, onWatch = onWatch, steps = session.runSteps) }
+                    item(key = "work") {
+                        WorkRow(
+                            work,
+                            onStop = session::stop,
+                            compact = compact,
+                            onWatch = onWatch,
+                            steps = session.runSteps,
+                            since = session.busySince,
+                            thought = session.liveThought,
+                            // Each site's step, in the order of the panes; the panes show them when in sight.
+                            sites = if (compact) emptyList() else session.siteActivity.entries
+                                .sortedBy { (key, _) -> siteKeys.indexOf(key).let { if (it < 0) Int.MAX_VALUE else it } }
+                                .map { (key, activity) -> siteName(key) to activity }
+                        )
+                    }
                 }
                 // What to tap next, until the shopper writes again: examples, steps after prices or
                 // bills, or the assistant's own suggestions.
@@ -724,11 +749,33 @@ private fun WorkRow(
     compact: Boolean = false,
     onWatch: (() -> Unit)? = null,
     /** What the agent has done so far in this run, newest last. */
-    steps: List<String> = emptyList()
+    steps: List<String> = emptyList(),
+    /** When the run started, as SystemClock.elapsedRealtime; 0 to show no time. */
+    since: Long = 0L,
+    /** What the agent is thinking about now, in a few words; null when unknown. */
+    thought: String? = null,
+    /** Each site's step in this run, by site name. */
+    sites: List<Pair<String, SiteActivity>> = emptyList()
 ) {
-    Column {
-        WorkLine(work, onStop, compact, onWatch)
-        steps.takeLast(if (compact) 2 else MAX_STEPS_SHOWN).forEach { step ->
+    Column(Modifier.animateContentSize()) {
+        WorkLine(work, onStop, compact, onWatch, since)
+        thought?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                fontStyle = FontStyle.Italic,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 28.dp, top = 2.dp)
+            )
+        }
+        if (sites.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            SiteBoard(sites)
+        }
+        // With the sites' own steps above, fewer of the agent's steps are needed.
+        steps.takeLast(if (compact) 2 else if (sites.isNotEmpty()) MAX_STEPS_WITH_SITES else MAX_STEPS_SHOWN).forEach { step ->
             Text(
                 "✓ $step",
                 style = MaterialTheme.typography.bodySmall,
@@ -744,13 +791,84 @@ private fun WorkRow(
 /** Steps listed under the progress line, newest last. */
 private const val MAX_STEPS_SHOWN = 6
 
+/** Steps listed under the sites' board. */
+private const val MAX_STEPS_WITH_SITES = 3
+
+/** The sites' board's column of names: room for "Amazon Now", so the steps line up. */
+private val SITE_NAME_WIDTH = 104.dp
+
+/**
+ * Every site the run is working in, one line each, as it happens: searching, what it found, or
+ * that it needs the shopper. The same words the panes show, for when the chat covers them.
+ */
 @Composable
-private fun WorkLine(work: ShoppingWork, onStop: () -> Unit, compact: Boolean, onWatch: (() -> Unit)?) {
+private fun SiteBoard(sites: List<Pair<String, SiteActivity>>) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        // Sites all searching for the same words: the progress line above says them once.
+        val same = sites.filter { it.second.state == SiteActivity.State.Working }.map { it.second.text }
+            .takeIf { it.size > 1 }?.distinct()?.singleOrNull()?.takeIf { it.startsWith("Searching") }
+        sites.forEach { (name, activity) ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+                    when (activity.state) {
+                        SiteActivity.State.Working -> CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
+                        SiteActivity.State.Done -> Icon(Icons.Filled.CheckCircle, contentDescription = "Done", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                        SiteActivity.State.NeedsYou -> Icon(Icons.Filled.Warning, contentDescription = "Needs you", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(name, style = MaterialTheme.typography.labelLarge, maxLines = 1, modifier = Modifier.width(SITE_NAME_WIDTH))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (same != null && activity.text == same) "Searching…" else activity.text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (activity.state == SiteActivity.State.NeedsYou) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+/** Seconds since [since] (SystemClock.elapsedRealtime), going up once a second; null for 0. */
+@Composable
+private fun secondsSince(since: Long): Int? {
+    if (since == 0L) return null
+    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(since) {
+        while (true) {
+            now = SystemClock.elapsedRealtime()
+            delay(1_000)
+        }
+    }
+    return ((now - since) / 1_000).toInt().coerceAtLeast(0)
+}
+
+@Composable
+private fun WorkLine(work: ShoppingWork, onStop: () -> Unit, compact: Boolean, onWatch: (() -> Unit)?, since: Long = 0L) {
     val text = work.describe(withSteps = !compact)
+    val seconds = secondsSince(since)
     Row(verticalAlignment = Alignment.CenterVertically) {
         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
         Spacer(Modifier.width(10.dp))
         Text(text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        seconds?.let {
+            Text(
+                if (it < 60) "${it}s" else "${it / 60}m ${it % 60}s",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 6.dp)
+            )
+        }
         onWatch?.let {
             Button(
                 onClick = it,
