@@ -64,6 +64,9 @@ class ShoppingRunService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
+        // The run's last status update may have posted the notification again after Android took
+        // the service's one down, leaving "shopping for you" up for good: take that one down too.
+        getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
         super.onDestroy()
     }
 
