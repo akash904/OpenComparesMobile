@@ -1,18 +1,8 @@
 package com.opencompares.android.ui
 
-import android.graphics.Bitmap
 import androidx.compose.animation.animateContentSize
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.snapshots.SnapshotStateMap
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.foundation.horizontalScroll
@@ -155,16 +145,10 @@ fun ShoppingChat(
     onSetUpSite: (String) -> Unit = {},
     modifier: Modifier = Modifier,
     /** Shown under the greeting: the shopper's sites and delivery location. */
-    sitesCard: @Composable () -> Unit = {},
-    /** A small picture of a site's page as it shows now, by site key, for the board of sites; null for none. */
-    snapshot: ((key: String, widthPx: Int) -> Bitmap?)? = null
+    sitesCard: @Composable () -> Unit = {}
 ) {
     val listState = rememberLazyListState()
     val work = session.work
-    // The sites' pictures on the board, kept here rather than in the board, which the list drops
-    // while it is scrolled out of sight; they belong to the run, so they go when it ends.
-    val siteShots = remember { mutableStateMapOf<String, ImageBitmap>() }
-    LaunchedEffect(work == ShoppingWork.Idle) { if (work == ShoppingWork.Idle) siteShots.clear() }
     // A first look isn't checked: no buttons on it, and carts are never filled from it.
     val lastResultId = session.entries.lastOrNull { it is ChatEntry.ResultCard && !it.draft }?.id
     val lastCartId = session.entries.lastOrNull { it is ChatEntry.CartCard }?.id
@@ -407,9 +391,7 @@ fun ShoppingChat(
                             // Each site's step, in the order of the panes; the panes show them when in sight.
                             sites = if (compact) emptyList() else session.siteActivity.entries
                                 .sortedBy { (key, _) -> siteKeys.indexOf(key).let { if (it < 0) Int.MAX_VALUE else it } }
-                                .map { (key, activity) -> BoardSite(key, siteName(key), activity) },
-                            snapshot = snapshot,
-                            shots = siteShots
+                                .map { (key, activity) -> BoardSite(key, siteName(key), activity) }
                         )
                     }
                 }
@@ -775,11 +757,7 @@ private fun WorkRow(
     /** What the agent is thinking about now, in a few words; null when unknown. */
     thought: String? = null,
     /** Each site's step in this run. */
-    sites: List<BoardSite> = emptyList(),
-    /** A small picture of a site's page as it shows now; null shows the sites without pictures. */
-    snapshot: ((key: String, widthPx: Int) -> Bitmap?)? = null,
-    /** The sites' latest pictures, by site key, kept by the chat for the whole run. */
-    shots: SnapshotStateMap<String, ImageBitmap> = remember { mutableStateMapOf() }
+    sites: List<BoardSite> = emptyList()
 ) {
     Column(Modifier.animateContentSize()) {
         WorkLine(work, onStop, compact, onWatch, since)
@@ -796,7 +774,7 @@ private fun WorkRow(
         }
         if (sites.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
-            if (snapshot != null) SiteTiles(sites, snapshot, shots) else SiteBoard(sites)
+            SiteBoard(sites)
         }
         // With the sites' own steps above, fewer of the agent's steps are needed.
         steps.takeLast(if (compact) 2 else if (sites.isNotEmpty()) MAX_STEPS_WITH_SITES else MAX_STEPS_SHOWN).forEach { step ->
@@ -874,157 +852,6 @@ internal fun StateIcon(state: SiteActivity.State) {
         }
     }
 }
-
-/**
- * Every site the run works in as a tile: a live picture of its page, its name and its step.
- * Pictures are taken one site at a time in turn, so drawing them never holds the screen up;
- * a site still working is taken more often than one that's done. A tap shows the site big.
- */
-@Composable
-private fun SiteTiles(sites: List<BoardSite>, snapshot: (key: String, widthPx: Int) -> Bitmap?, shots: SnapshotStateMap<String, ImageBitmap>) {
-    val current by rememberUpdatedState(sites)
-    var opened by remember { mutableStateOf<String?>(null) }
-    val widthPx = with(LocalDensity.current) { TILE_PICTURE_WIDTH.roundToPx() }
-    LaunchedEffect(Unit) {
-        var turn = 0
-        while (true) {
-            val now = current
-            // Working sites every turn; done ones every few turns, and at once when first seen.
-            // Sites with no picture yet first, so no tile waits a whole turn for its first one.
-            val due = now.filter { it.activity.state == SiteActivity.State.Working || it.key !in shots || turn % DONE_EVERY == 0 }
-                .sortedBy { it.key in shots }
-            for (site in due) {
-                snapshot(site.key, widthPx)?.let { shots[site.key] = it.asImageBitmap() }
-                delay(SNAPSHOT_GAP_MS)
-            }
-            turn++
-            if (due.isEmpty()) delay(SNAPSHOT_GAP_MS)
-        }
-    }
-    val same = sameSearch(sites)
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        sites.chunked(TILE_COLUMNS).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                row.forEach { site ->
-                    SiteTile(site, shots[site.key], same, Modifier.weight(1f)) { opened = site.key }
-                }
-                repeat(TILE_COLUMNS - row.size) { Spacer(Modifier.weight(1f)) }
-            }
-        }
-    }
-    opened?.let { key ->
-        val site = sites.firstOrNull { it.key == key }
-        if (site == null) opened = null else SiteLook(site, snapshot, widthPx * BIG_TIMES) { opened = null }
-    }
-}
-
-@Composable
-private fun SiteTile(site: BoardSite, shot: ImageBitmap?, sameSearch: String?, modifier: Modifier, onOpen: () -> Unit) {
-    val activity = site.activity
-    Column(
-        modifier
-            .clip(RoundedCornerShape(10.dp))
-            .border(
-                width = if (activity.state == SiteActivity.State.Working) 2.dp else 1.dp,
-                color = when (activity.state) {
-                    SiteActivity.State.Working -> MaterialTheme.colorScheme.primary
-                    SiteActivity.State.Done -> MaterialTheme.colorScheme.outlineVariant
-                    SiteActivity.State.NeedsYou -> MaterialTheme.colorScheme.error
-                },
-                shape = RoundedCornerShape(10.dp)
-            )
-            .clickable(onClickLabel = "Show ${site.name} big", onClick = onOpen)
-    ) {
-        Box(
-            Modifier.fillMaxWidth().aspectRatio(TILE_SHAPE).background(MaterialTheme.colorScheme.surfaceVariant),
-            contentAlignment = Alignment.Center
-        ) {
-            if (shot != null) {
-                // The top of the page: the search and the first results.
-                Image(shot, contentDescription = "${site.name} now", contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.matchParentSize())
-            } else {
-                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-            }
-        }
-        Row(
-            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 6.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            StateIcon(activity.state)
-            Spacer(Modifier.width(4.dp))
-            Column(Modifier.weight(1f)) {
-                Text(site.name, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    tileStep(activity, sameSearch),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (activity.state == SiteActivity.State.NeedsYou) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
-}
-
-/** A site's step in the few words a tile has room for: "32 found" rather than "Found 32 products". */
-private fun tileStep(activity: SiteActivity, sameSearch: String?): String {
-    val text = activity.text
-    FOUND.matchEntire(text)?.let { return "${it.groupValues[1]} found" }
-    return if (sameSearch != null && text == sameSearch) "Searching…" else text
-}
-
-private val FOUND = Regex("""Found (\d+) products?""")
-
-/** One site big, its picture kept fresh, while the run carries on; nothing on the site can be pressed. */
-@Composable
-private fun SiteLook(site: BoardSite, snapshot: (key: String, widthPx: Int) -> Bitmap?, widthPx: Int, onClose: () -> Unit) {
-    var shot by remember { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(site.key) {
-        while (true) {
-            snapshot(site.key, widthPx)?.let { shot = it.asImageBitmap() }
-            delay(BIG_REFRESH_MS)
-        }
-    }
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                StateIcon(site.activity.state)
-                Spacer(Modifier.width(8.dp))
-                Column {
-                    Text(site.name, style = MaterialTheme.typography.titleMedium)
-                    Text(site.activity.text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        },
-        text = {
-            Box(Modifier.fillMaxWidth().heightIn(max = 520.dp), contentAlignment = Alignment.TopCenter) {
-                shot?.let { Image(it, contentDescription = "${site.name} now", contentScale = ContentScale.FillWidth, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))) }
-                    ?: CircularProgressIndicator(Modifier.size(24.dp))
-            }
-        },
-        confirmButton = { TextButton(onClick = onClose) { Text("Close") } }
-    )
-}
-
-/** Tiles in a row on the board of sites. */
-private const val TILE_COLUMNS = 3
-
-/** A tile's picture, width over height: square, so two rows of sites leave room for the chat. */
-private const val TILE_SHAPE = 1f
-
-/** The width a tile's picture is taken at; the big view takes it this many times wider. */
-private val TILE_PICTURE_WIDTH = 120.dp
-private const val BIG_TIMES = 3
-
-/** Time between two sites' pictures, so drawing them never holds the screen up. */
-private const val SNAPSHOT_GAP_MS = 350L
-
-/** A done site's picture is taken again only every this many turns. */
-private const val DONE_EVERY = 6
-
-/** How often the big view's picture is taken. */
-private const val BIG_REFRESH_MS = 700L
 
 /** Seconds since [since] (SystemClock.elapsedRealtime), going up once a second; null for 0. */
 @Composable

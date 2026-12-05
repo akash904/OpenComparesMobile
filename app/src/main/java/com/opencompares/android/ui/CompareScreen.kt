@@ -758,9 +758,8 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .height(animateDpAsState(if (watching) panelHeight else maxHeight, label = "chat height").value),
-                    sitesCard = sitesCard,
                     // The mini player shows the sites' pages; the chat lists their steps.
-                    snapshot = null
+                    sitesCard = sitesCard
                 )
                 val miniSites = viewModel.visibleProviders.mapNotNull { p ->
                     viewModel.shopping.siteActivity[p.key]?.let { BoardSite(p.key, p.displayName, it) }
