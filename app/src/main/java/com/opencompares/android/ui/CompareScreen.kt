@@ -2,6 +2,7 @@ package com.opencompares.android.ui
 
 import android.Manifest
 import android.os.Build
+import com.opencompares.android.web.PaneSnapshot
 import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -586,14 +587,14 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
             )
         }
     ) { padding ->
-        // While the app searches or fills carts in the panes, the chat shrinks to a panel at the
-        // bottom and the sites show above it, live, so the shopper can watch the work. Opening the
-        // chat keeps it open for the rest of that run.
+        // While the app searches or fills carts in the panes, the chat stays whole and shows each
+        // site as a live picture on its board. Watch shrinks the chat to a panel at the bottom
+        // with the sites themselves above it, until the run ends or the shopper opens the chat.
         val work = viewModel.shopping.work
         val paneWork = work is ShoppingWork.Searching || work == ShoppingWork.Matching || work is ShoppingWork.Carting || work is ShoppingWork.Acting
-        var watchClosed by remember { mutableStateOf(false) }
-        LaunchedEffect(paneWork) { if (!paneWork) watchClosed = false }
-        val watching = showChat && paneWork && !watchClosed && viewModel.fullScreenPane == null
+        var watchOpen by remember { mutableStateOf(false) }
+        LaunchedEffect(paneWork) { if (!paneWork) watchOpen = false }
+        val watching = showChat && paneWork && watchOpen && viewModel.fullScreenPane == null
 
         BoxWithConstraints(Modifier.padding(padding).fillMaxSize()) {
             val stripHeight = maxHeight * WATCH_STRIP_SHARE
@@ -734,11 +735,11 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                     onAutoMode = viewModel::setAutoMode,
                     fillMode = viewModel.fillMode,
                     compact = watching,
-                    onShowChat = { watchClosed = true },
+                    onShowChat = { watchOpen = false },
                     onSetUpSite = setUpSite,
                     onWatch = if (paneWork && !watching) {
                         {
-                            watchClosed = false
+                            watchOpen = true
                             // The sites show as the strip, not as one site full screen.
                             viewModel.exitFullscreen()
                         }
@@ -747,7 +748,8 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .height(animateDpAsState(if (watching) panelHeight else maxHeight, label = "chat height").value),
-                    sitesCard = sitesCard
+                    sitesCard = sitesCard,
+                    snapshot = { key, widthPx -> store.view(key)?.let { PaneSnapshot.take(it, widthPx) } }
                 )
             }
         }
