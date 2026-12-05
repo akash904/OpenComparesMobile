@@ -594,6 +594,16 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
         val paneWork = work is ShoppingWork.Searching || work == ShoppingWork.Matching || work is ShoppingWork.Carting || work is ShoppingWork.Acting
         var watchOpen by remember { mutableStateOf(false) }
         LaunchedEffect(paneWork) { if (!paneWork) watchOpen = false }
+        // The mini player: hidden by the shopper until the next run, and where they left it.
+        var miniClosed by remember { mutableStateOf(false) }
+        val miniPlace = remember { MiniPlace() }
+        LaunchedEffect(work == ShoppingWork.Idle) {
+            if (work == ShoppingWork.Idle) {
+                miniClosed = false
+                miniPlace.picked = null
+                miniPlace.followed = null
+            }
+        }
         val watching = showChat && paneWork && watchOpen && viewModel.fullScreenPane == null
 
         BoxWithConstraints(Modifier.padding(padding).fillMaxSize()) {
@@ -669,6 +679,12 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                 viewModel.openFullscreen(key)
             }
             if (showChat) {
+                val openWatch: () -> Unit = {
+                    watchOpen = true
+                    // The sites show as the strip, not as one site full screen.
+                    viewModel.exitFullscreen()
+                }
+                val snapshotOf: (String, Int) -> android.graphics.Bitmap? = { key, widthPx -> store.view(key)?.let { PaneSnapshot.take(it, widthPx) } }
                 val sitesCard: @Composable () -> Unit = {
                     SitesCard(
                         rows = viewModel.visibleProviders.map { p ->
@@ -737,20 +753,28 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                     compact = watching,
                     onShowChat = { watchOpen = false },
                     onSetUpSite = setUpSite,
-                    onWatch = if (paneWork && !watching) {
-                        {
-                            watchOpen = true
-                            // The sites show as the strip, not as one site full screen.
-                            viewModel.exitFullscreen()
-                        }
-                    } else null,
+                    onWatch = if (paneWork && !watching) openWatch else null,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .height(animateDpAsState(if (watching) panelHeight else maxHeight, label = "chat height").value),
                     sitesCard = sitesCard,
-                    snapshot = { key, widthPx -> store.view(key)?.let { PaneSnapshot.take(it, widthPx) } }
+                    // The mini player shows the sites' pages; the chat lists their steps.
+                    snapshot = null
                 )
+                val miniSites = viewModel.visibleProviders.mapNotNull { p ->
+                    viewModel.shopping.siteActivity[p.key]?.let { BoardSite(p.key, p.displayName, it) }
+                }
+                // Through the whole run, also while ChatGPT thinks between searches, so it doesn't blink.
+                if (work != ShoppingWork.Idle && !watching && !miniClosed && viewModel.fullScreenPane == null && miniSites.isNotEmpty()) {
+                    MiniPlayer(
+                        sites = miniSites,
+                        snapshot = snapshotOf,
+                        onWatch = openWatch,
+                        onClose = { miniClosed = true },
+                        place = miniPlace
+                    )
+                }
             }
         }
     }

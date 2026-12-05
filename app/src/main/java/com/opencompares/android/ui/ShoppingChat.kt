@@ -865,7 +865,7 @@ private fun sameSearch(sites: List<BoardSite>): String? =
         .takeIf { it.size > 1 }?.distinct()?.singleOrNull()?.takeIf { it.startsWith("Searching") }
 
 @Composable
-private fun StateIcon(state: SiteActivity.State) {
+internal fun StateIcon(state: SiteActivity.State) {
     Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
         when (state) {
             SiteActivity.State.Working -> CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
