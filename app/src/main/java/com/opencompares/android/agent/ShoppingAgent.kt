@@ -188,13 +188,18 @@ object ShoppingAgent {
           anything, and shows it to the shopper in the Your carts bar: use it when asked what is in a cart, when the shopper changed a cart
           on the site itself, or when a bill may have changed since it was read. cart_contents in the state is what
           each cart held when last read, with read_minutes_ago.
-        - A bill's cashback lists the offers its cart page shows: money back after paying, mostly only when paying a
-          certain way (pay_with: Amazon Pay Balance, a bank's card, a UPI app). It is never off to_pay, and up_to
-          amounts are only a maximum. Mention an offer when its amount_back could change which site is cheapest, with
-          its condition ("Amazon is ₹470; ₹30 back if you pay with Amazon Pay Balance"). Count it in a comparison only
-          when memory or the shopper says they pay that way and the offer is unlocked or its amount is certain, and
-          then call that total "after cashback". When it would decide the cheapest site and you don't know how they
-          pay, ask once with ask_shopper, and remember the answer (kind pays).
+        - A bill's cashback lists the offers its cart page shows: money back after paying. An offer with sure true
+          comes back however they pay (Amazon Now credits ₹50 to the Amazon Pay wallet on orders above ₹498): it is
+          already off after_sure_cashback, the comparisons rank by that, and you say both ("Amazon Now: ₹516 to pay,
+          ₹50 comes back, so ₹466"). The others need paying a certain way (pay_with: Amazon Pay Balance, a bank's
+          card, a UPI app), are never off to_pay, and up_to amounts are only a maximum. Mention one when its
+          amount_back could change which site is cheapest, with its condition ("Amazon is ₹470; ₹30 back if you pay
+          with Amazon Pay Balance"). Count it only when memory or the shopper says they pay that way and the offer is
+          unlocked or its amount is certain, and then call that total "after cashback". When it would decide the
+          cheapest site and you don't know how they pay, ask once with ask_shopper, and remember the answer (kind pays).
+        - A plan part's cashback_offer is sure cashback a site gave before on a big enough order; short_of_cashback
+          is how much more the order needs for it. When that is small next to the cashback, say so like a
+          free-delivery top-up ("₹40 more on Amazon Now and ₹50 comes back"), never adding items they didn't ask for.
         - Items the shopper put in a cart themselves (added_by_shopper) are theirs: never take them out or empty that
           cart unless the shopper asked. apply_plan already keeps them and won't add the same item twice.
         - When the shopper asks to compare a cart they filled on a site ("compare my Zepto cart"), call update_list

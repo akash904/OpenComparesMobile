@@ -70,6 +70,7 @@ object AgentState {
                 }
             })
             .put("to_pay", c.bill?.let { rupees(it.toPay) } ?: JSONObject.NULL)
+            .put("after_sure_cashback", c.bill?.let { rupees(it.afterCashback) } ?: JSONObject.NULL)
             .put("items_total", c.bill?.itemTotal?.let { rupees(it) } ?: JSONObject.NULL)
             .put("charges", JSONArray().apply {
                 c.bill?.charges?.forEach { put(JSONObject().put("label", it.label).put("amount", rupees(it.amount))) }
@@ -89,6 +90,8 @@ object AgentState {
                     .put("up_to", c.upTo)
                     .put("unlocked", c.unlocked)
                     .put("pay_with", c.payWith ?: JSONObject.NULL)
+                    .put("order_above", c.above?.let { rupees(it) } ?: JSONObject.NULL)
+                    .put("sure", c.certain)
             )
         }
     }
@@ -162,6 +165,7 @@ object AgentState {
             })
         out.put("cheapest_comparable", comparison.best?.let { best ->
             JSONObject().put("site", siteName(best.providerKey)).put("to_pay", rupees(best.bill!!.toPay))
+                .put("after_sure_cashback", rupees(best.bill.afterCashback))
         } ?: JSONObject.NULL)
         out.put("cheapest_plan", comparison.plan?.let { plan ->
             JSONObject()
@@ -175,6 +179,7 @@ object AgentState {
                                 .put("items", JSONArray(part.lines.map { it.item.name }))
                                 .put("items_cost", rupees(part.items))
                                 .put("charges", rupees(part.charges))
+                                .put("cashback", rupees(part.cashback))
                         )
                     }
                 })
@@ -201,6 +206,7 @@ object AgentState {
         return JSONObject()
             .put("site", siteName(cart.providerKey))
             .put("to_pay", bill?.let { rupees(it.toPay) } ?: JSONObject.NULL)
+            .put("after_sure_cashback", bill?.let { rupees(it.afterCashback) } ?: JSONObject.NULL)
             .put("items_total", bill?.itemTotal?.let { rupees(it) } ?: JSONObject.NULL)
             .put("charges", JSONArray().apply {
                 bill?.charges?.forEach { put(JSONObject().put("label", it.label).put("amount", rupees(it.amount))) }
@@ -261,6 +267,9 @@ object AgentState {
             .put("sure", f?.sure ?: false)
             .put("free_delivery_above", f?.freeDeliveryAbove?.let { rupees(it) } ?: JSONObject.NULL)
             .put("short_of_free_delivery", f?.shortOfFreeDelivery?.let { rupees(it) } ?: JSONObject.NULL)
+            .put("cashback", f?.cashback?.takeIf { it >= 0.5 }?.let { rupees(it) } ?: JSONObject.NULL)
+            .put("cashback_offer", f?.cashbackAbove?.let { "${rupees(f.cashbackOffered ?: 0.0)} back on orders of ${rupees(it)} or more" } ?: JSONObject.NULL)
+            .put("short_of_cashback", f?.shortOfCashback?.let { rupees(it) } ?: JSONObject.NULL)
             .put("fees_from_bill_minutes_ago", f?.let { (nowMillis - it.fromMillis) / 60_000 } ?: JSONObject.NULL)
             .put("fees_fresh", f?.fresh ?: false)
     }

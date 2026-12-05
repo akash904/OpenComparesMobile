@@ -12,7 +12,10 @@ data class FeeObservation(
     /** Each kind of charge on the bill, items and discounts left out. */
     val charges: Map<ChargeKind, Double>,
     val freeDeliveryAbove: Double?,
-    val atMillis: Long
+    val atMillis: Long,
+    /** Cashback the bill gave for sure (Amazon Now's ₹50), and the order it needs; null when none. */
+    val cashback: Double? = null,
+    val cashbackAbove: Double? = null
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("site", providerKey)
@@ -20,6 +23,8 @@ data class FeeObservation(
         .put("charges", JSONObject().apply { charges.forEach { (k, v) -> put(k.name, v) } })
         .put("freeAbove", freeDeliveryAbove ?: JSONObject.NULL)
         .put("at", atMillis)
+        .put("cashback", cashback ?: JSONObject.NULL)
+        .put("cashbackAbove", cashbackAbove ?: JSONObject.NULL)
 
     companion object {
         /** The bill's charges by kind; null for a bill without an item total, whose charges can't be told apart. */
@@ -29,7 +34,13 @@ data class FeeObservation(
                 .filter { it.kind != ChargeKind.Items && it.kind != ChargeKind.Discount }
                 .groupBy { it.kind }
                 .mapValues { (_, lines) -> lines.sumOf { it.amount } }
-            return FeeObservation(providerKey, goods, charges, bill.freeDeliveryAbove, atMillis)
+            val sure = bill.cashback.filter { it.certain }
+            return FeeObservation(
+                providerKey, goods, charges, bill.freeDeliveryAbove, atMillis,
+                cashback = sure.sumOf { it.amount!! }.takeIf { it >= 0.5 },
+                // Seen on this order; the offer's own threshold when it says one.
+                cashbackAbove = if (sure.isEmpty()) null else sure.maxOf { it.above ?: goods }
+            )
         }
 
         fun parse(o: JSONObject): FeeObservation? = runCatching {
@@ -41,7 +52,9 @@ data class FeeObservation(
                     runCatching { ChargeKind.valueOf(k) }.getOrNull()?.let { it to c.getDouble(k) }
                 }.toMap(),
                 freeDeliveryAbove = if (o.isNull("freeAbove")) null else o.getDouble("freeAbove"),
-                atMillis = o.getLong("at")
+                atMillis = o.getLong("at"),
+                cashback = o.optDouble("cashback").takeIf { !it.isNaN() },
+                cashbackAbove = o.optDouble("cashbackAbove").takeIf { !it.isNaN() }
             )
         }.getOrNull()
     }
@@ -64,10 +77,19 @@ data class FeeEstimate(
     /** When the bill it goes by was read. */
     val fromMillis: Long,
     /** That bill was read within the last [FeeBook.FRESH_MS]: fees change by the hour. */
-    val fresh: Boolean = true
+    val fresh: Boolean = true,
+    /** Cashback that comes back for sure on this order (it reaches [cashbackAbove]). */
+    val cashback: Double = 0.0,
+    /** The order a bill gave sure cashback on, and how much: Amazon Now's ₹50 above ₹498. */
+    val cashbackAbove: Double? = null,
+    val cashbackOffered: Double? = null
 ) {
     val charges: Double get() = delivery + other
-    val total: Double get() = goods + charges
+    /** What the order really costs, cashback that comes back for sure taken off. */
+    val total: Double get() = goods + charges - cashback
+
+    /** How much more to buy for the cashback, when this order is short of it. */
+    val shortOfCashback: Double? get() = cashbackAbove?.takeIf { cashback < 0.5 && goods < it }?.let { it - goods }
 
     /** How much more to buy for free delivery, when delivery is charged and where it stops is known. */
     val shortOfFreeDelivery: Double? get() = freeDeliveryAbove?.takeIf { delivery > 0.5 && goods < it }?.let { it - goods }
@@ -153,7 +175,13 @@ class FeeBook(observations: List<FeeObservation> = emptyList()) {
         val steady = listOf(ChargeKind.Handling, ChargeKind.Platform, ChargeKind.Other).sumOf { newest.charges[it] ?: 0.0 }
         val surge = newest.charges[ChargeKind.Surge] ?: 0.0
         if (surge > 0.5) sure = false
-        return FeeEstimate(site, goods, delivery, small + steady + surge, above, sure, newest.atMillis, isFresh)
+        // Cashback a bill gave for sure, on an order at least so big: the newest such bill's.
+        val back = obs.firstOrNull { it.cashback != null && it.cashbackAbove != null }
+        val cashback = if (back != null && goods >= back.cashbackAbove!! - 0.5) back.cashback!! else 0.0
+        return FeeEstimate(
+            site, goods, delivery, small + steady + surge, above, sure, newest.atMillis, isFresh,
+            cashback = cashback, cashbackAbove = back?.cashbackAbove, cashbackOffered = back?.cashback
+        )
     }
 
     fun toJson(): JSONArray = JSONArray().apply { seen.forEach { put(it.toJson()) } }
@@ -178,7 +206,7 @@ class FeeBook(observations: List<FeeObservation> = emptyList()) {
 /** Part of a way to buy the list: the items bought on one site, at their picks there, with that site's charges. */
 data class PlanPart(val providerKey: String, val lines: List<Pair<WantedItem, ItemOption>>, val fees: FeeEstimate?) {
     val goods: Double get() = lines.sumOf { it.second.cost }
-    val total: Double get() = goods + (fees?.charges ?: 0.0)
+    val total: Double get() = goods + (fees?.charges ?: 0.0) - (fees?.cashback ?: 0.0)
 }
 
 /** One way to buy the list, on one site or split, with each site's charges as far as they are known. */

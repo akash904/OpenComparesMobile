@@ -150,6 +150,12 @@
     var said = (holder.innerText || holder.textContent || "").replace(/\s+/g, " ").trim()
       .replace(/\s*view (all )?(payment )?offers.*$/i, "");
     if (said.length > 140) said = all[c].text;
+    // Amazon Now lists it among the savings with its amount beside it: "Cashback on orders above
+    // ₹498 will be credited to your Amazon Pay Wallet" then "₹50". That amount is what comes back.
+    var after = c + 1;
+    while (after < all.length && holder.contains(all[after].el)) after++;
+    var next = all[after];
+    if (next && AMOUNT_RE.test(next.text) && !next.struck && said.indexOf(next.text) < 0) said += ": " + next.text;
     if (said && cashback.indexOf(said) < 0) cashback.push(said);
   }
 

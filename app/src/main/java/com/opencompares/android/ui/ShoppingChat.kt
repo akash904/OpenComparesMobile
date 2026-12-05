@@ -920,7 +920,8 @@ private fun WithCharges(
         return
     }
     Text(
-        "About ${formatRupees(fee.total)} with ${if (fee.charges < 0.5) "no charges" else "${formatRupees(fee.charges)} in charges"}, " +
+        "About ${formatRupees(fee.total)} with ${if (fee.charges < 0.5) "no charges" else "${formatRupees(fee.charges)} in charges"}" +
+            (if (fee.cashback >= 0.5) " and ${formatRupees(fee.cashback)} cashback back" else "") + ", " +
             "going by your $name bill read ${readWhen(fee.fromMillis)}" +
             when {
                 !fee.fresh -> ". Fees change by the hour, so it may differ now."
@@ -936,6 +937,9 @@ private fun WithCharges(
     }
     fee.shortOfFreeDelivery?.let { gap ->
         Text("${formatRupees(gap)} more on $name for free delivery (saves ${formatRupees(fee.delivery)}).", style = MaterialTheme.typography.bodySmall)
+    }
+    fee.shortOfCashback?.takeIf { gap -> gap <= (fee.cashbackOffered ?: 0.0) * 3 }?.let { gap ->
+        Text("${formatRupees(gap)} more on $name and ${formatRupees(fee.cashbackOffered ?: 0.0)} cashback comes back.", style = MaterialTheme.typography.bodySmall)
     }
     val cheaper = result.sites.filter { it.complete && it.found.isNotEmpty() && it.providerKey != pick.providerKey }
         .mapNotNull { s -> charges(s.providerKey, s.subtotal)?.let { s to it } }

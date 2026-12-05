@@ -396,7 +396,7 @@ fun CartCard(
             Text("Cheapest: split the order, about ${formatRupees(plan.total)}", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
             Text(
                 comparison.splitSaving?.let { saving ->
-                    "About ${formatRupees(saving)} less than " + (best?.let { "everything on ${siteName(it.providerKey)} (${formatRupees(it.bill!!.toPay)})" } ?: "buying it all on one site")
+                    "About ${formatRupees(saving)} less than " + (best?.let { "everything on ${siteName(it.providerKey)} (${formatRupees(it.bill!!.afterCashback)})" } ?: "buying it all on one site")
                 } ?: "No one site had everything, so each item comes from where it costs least with charges.",
                 style = MaterialTheme.typography.bodyMedium
             )
@@ -407,8 +407,9 @@ fun CartCard(
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
                 )
                 Hint(
-                    if (part.charges >= 0.5) "${formatRupees(part.items)} + ${formatRupees(part.charges)} charges"
-                    else "${formatRupees(part.items)}, no charges"
+                    (if (part.charges >= 0.5) "${formatRupees(part.items)} + ${formatRupees(part.charges)} charges"
+                    else "${formatRupees(part.items)}, no charges") +
+                        (if (part.cashback >= 0.5) ", ${formatRupees(part.cashback)} cashback back" else "")
                 )
             }
             if (comparison.notInPlan.isNotEmpty()) Hint("Not in any cart: ${comparison.notInPlan.joinToString { it.name }}.")
@@ -423,12 +424,16 @@ fun CartCard(
         } else if (best != null) {
             val name = siteName(best.providerKey)
             val bill = best.bill!!
-            val pay = bill.toPay
+            // What each order really costs: cashback that comes back for sure is taken off.
+            val pay = bill.afterCashback
             Text("Cheapest: $name, ${formatRupees(pay)}", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+            if (bill.certainCashback >= 0.5) {
+                Hint("${formatRupees(bill.toPay)} to pay, then ${formatRupees(bill.certainCashback)} cashback comes back.")
+            }
             comparison.runnerUp?.let { next ->
-                val more = next.bill!!.toPay - pay
+                val more = next.bill!!.afterCashback - pay
                 Text(
-                    if (more >= 0.5) "${formatRupees(more)} less than ${siteName(next.providerKey)} (${formatRupees(next.bill.toPay)})"
+                    if (more >= 0.5) "${formatRupees(more)} less than ${siteName(next.providerKey)} (${formatRupees(next.bill.afterCashback)})"
                     else "The same as ${siteName(next.providerKey)}",
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -458,7 +463,7 @@ fun CartCard(
             val other = siteName(cart.providerKey)
             Hint(
                 "$other may be cheaper: for your list alone its cart comes to about ${formatRupees(estimate)} with its charges" +
-                    (best?.let { " (${formatRupees(it.bill!!.toPay - estimate)} less)" } ?: "") +
+                    (best?.let { " (${formatRupees(it.bill!!.afterCashback - estimate)} less)" } ?: "") +
                     ". Its cart holds other items too; empty it first for an exact bill."
             )
         }
@@ -860,7 +865,11 @@ private fun CashbackHints(bill: com.opencompares.android.shopping.Bill?) {
     val offers = bill?.cashback.orEmpty()
     if (offers.isEmpty()) return
     offers.forEach { Hint("Cashback: ${it.text}") }
-    Hint("Paid back after you pay; not taken off the total above.")
+    val sure = bill!!.certainCashback
+    Hint(
+        if (sure >= 0.5) "${formatRupees(sure)} comes back to your wallet after you pay; the comparison counts it."
+        else "Paid back only if you pay that way; not taken off the total above."
+    )
 }
 
 private fun timeOfDay(millis: Long): String =

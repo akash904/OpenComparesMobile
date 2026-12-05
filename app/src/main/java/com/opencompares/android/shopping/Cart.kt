@@ -41,25 +41,41 @@ data class Cashback(
     val amount: Double?,
     /** The amount is a maximum ("up to ₹75"). */
     val upTo: Boolean,
-    /** The cart already qualifies ("cashback unlocked"). */
+    /** The cart already qualifies ("cashback unlocked", "will be credited"). */
     val unlocked: Boolean,
     /** How to pay to get it ("Amazon Pay Balance", "BHIM App"); null when it doesn't say. */
-    val payWith: String?
+    val payWith: String?,
+    /** The order it needs to come to ("on orders above ₹498", "on ₹500"), when it says. */
+    val above: Double? = null
 ) {
+    /**
+     * Money that comes back however the shopper pays, on this cart as it is: unlocked, of a set
+     * amount, and with no way to pay attached (Amazon Now's "credited to your Amazon Pay Wallet").
+     */
+    val certain: Boolean get() = unlocked && amount != null && !upTo && payWith == null
+
     companion object {
         private val AMOUNT = Regex("""(?:₹|rs\.?)\s?([\d,]+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
+        /** Words before an amount that make it the order's threshold, not what comes back. */
+        private val THRESHOLD_BEFORE = Regex("""(?:above|over|of at least|minimum(?: order)?(?: of)?|min\.?|orders?(?: of)?|\bon)\s*$""", RegexOption.IGNORE_CASE)
         private val PER_ITEM = Regex("""\b(?:every|each|per)\b|additional item|more items?""", RegexOption.IGNORE_CASE)
         private val UP_TO = Regex("""\bup ?to\b""", RegexOption.IGNORE_CASE)
         private val UNLOCKED = Regex("""unlocked|you(?:'ll| will)? get|earned|will be credited""", RegexOption.IGNORE_CASE)
-        private val PAY_WITH = Regex("""(?:pay(?:ing)?\s+)?(?:with|using|via)\s+(.+?)\s*(?:[.!,]|$)""", RegexOption.IGNORE_CASE)
+        private val PAY_WITH = Regex("""(?:pay(?:ing)?\s+)?(?:with|using|via)\s+(.+?)\s*(?:[.!,:]|$)""", RegexOption.IGNORE_CASE)
+        /** "with Prime" is who gets it, not how to pay. */
+        private val NOT_A_WAY_TO_PAY = Regex("""^(?:prime|amazon prime|plus|pass|one)\b""", RegexOption.IGNORE_CASE)
 
         fun parse(text: String): Cashback {
             val clean = text.replace(Regex("\\s+"), " ").trim()
-            val amount = if (PER_ITEM.containsMatchIn(clean)) null
-            else AMOUNT.find(clean)?.groupValues?.get(1)?.replace(",", "")?.toDoubleOrNull()
+            val amounts = AMOUNT.findAll(clean).map { m ->
+                val value = m.groupValues[1].replace(",", "").toDoubleOrNull()
+                value to THRESHOLD_BEFORE.containsMatchIn(clean.substring(0, m.range.first))
+            }.filter { it.first != null }.toList()
+            val above = amounts.firstOrNull { it.second }?.first
+            val amount = if (PER_ITEM.containsMatchIn(clean)) null else amounts.lastOrNull { !it.second }?.first
             val payWith = PAY_WITH.findAll(clean).lastOrNull()?.groupValues?.get(1)?.trim()
-                ?.takeIf { it.length in 3..40 && it.first().isLetter() }
-            return Cashback(clean, amount, UP_TO.containsMatchIn(clean), UNLOCKED.containsMatchIn(clean), payWith)
+                ?.takeIf { it.length in 3..40 && it.first().isLetter() && !NOT_A_WAY_TO_PAY.containsMatchIn(it) }
+            return Cashback(clean, amount, UP_TO.containsMatchIn(clean), UNLOCKED.containsMatchIn(clean), payWith, above)
         }
     }
 }
@@ -72,6 +88,12 @@ data class Bill(
     val cashback: List<Cashback> = emptyList()
 ) {
     val itemTotal: Double? get() = lines.firstOrNull { it.kind == ChargeKind.Items }?.amount
+
+    /** Cashback this cart gets however the shopper pays (see [Cashback.certain]). */
+    val certainCashback: Double get() = cashback.filter { it.certain }.sumOf { it.amount ?: 0.0 }
+
+    /** What the order really costs: [toPay] less the cashback that comes back for sure. */
+    val afterCashback: Double get() = toPay - certainCashback
 
     /** Everything that isn't the items: fees, minus discounts. */
     val charges: List<BillLine> get() = lines.filter { it.kind != ChargeKind.Items }
@@ -353,10 +375,13 @@ object CartSync {
 /** One item of an order, and the listing bought for it. */
 data class OrderLine(val item: WantedItem, val option: ItemOption)
 
-/** Part of an order on one site: the items bought there, and that site's charges. */
-data class OrderPart(val providerKey: String, val lines: List<OrderLine>, val charges: Double) {
+/**
+ * Part of an order on one site: the items bought there, that site's charges, and the cashback
+ * that comes back for sure on that much (Amazon Now's ₹50 on orders above ₹498).
+ */
+data class OrderPart(val providerKey: String, val lines: List<OrderLine>, val charges: Double, val cashback: Double = 0.0) {
     val items: Double get() = lines.sumOf { it.option.cost }
-    val total: Double get() = items + charges
+    val total: Double get() = items + charges - cashback
 }
 
 /** One way to buy the list: all on one site, or split across sites, each paying its own charges. */
@@ -374,10 +399,14 @@ class CartComparison(val carts: List<SiteCart>, val result: BasketResult) {
     /** Billed carts that also hold items not on the list, so their bills aren't comparable. */
     val mixed: List<SiteCart> = billed.filter { it.otherItems > 0 }
 
-    /** Carts that hold the whole list (as far as it was found) and nothing else, so their bills compare. */
+    /**
+     * Carts that hold the whole list (as far as it was found) and nothing else, so their bills
+     * compare: cheapest first by what the order really costs, cashback that comes back for sure
+     * (Amazon Now's on orders above ₹498) taken off.
+     */
     val comparable: List<SiteCart> = billed
         .filter { it.complete && it.otherItems == 0 && it.items.size == result.items.count { plan -> plan.options.isNotEmpty() } }
-        .sortedBy { it.bill!!.toPay }
+        .sortedBy { it.bill!!.afterCashback }
 
     /** The cheapest bill among the comparable carts. */
     val best: SiteCart? = comparable.firstOrNull()
@@ -402,13 +431,31 @@ class CartComparison(val carts: List<SiteCart>, val result: BasketResult) {
         .toMap()
 
     /**
+     * Each site's cashback that comes back for sure, as its cart showed it, with the order it
+     * needs: the offer's own threshold, or else the cart's item total (it was seen on that much).
+     */
+    private val cashbackRules: Map<String, List<Pair<Double, Double>>> = billed.associate { cart ->
+        val bill = cart.bill!!
+        cart.providerKey to bill.cashback.filter { it.certain }.map { c -> (c.above ?: bill.goods ?: bill.toPay) to c.amount!! }
+    }
+
+    /** The cashback [site] gives for sure on an order whose items come to [items]. */
+    private fun cashbackOn(site: String, items: Double): Double =
+        cashbackRules[site].orEmpty().sumOf { (above, amount) -> if (items >= above - 0.5) amount else 0.0 }
+
+    /**
      * A cart holding other items too, whose bill can't compare, but where the list alone would
-     * cost less than [best]: its items at their prices plus its charges. With that estimate.
+     * cost less than [best]: its items at their prices plus its charges, less its cashback. With that estimate.
      */
     val mixedCheaper: Pair<SiteCart, Double>? = mixed
         .filter { it.complete && it.items.size == result.items.count { plan -> plan.options.isNotEmpty() } }
-        .mapNotNull { cart -> charges[cart.providerKey]?.let { cart to cart.items.sumOf { a -> a.offer.price * a.wanted } + it } }
-        .filter { (_, estimate) -> best?.bill?.toPay?.let { estimate < it - 0.5 } ?: true }
+        .mapNotNull { cart ->
+            charges[cart.providerKey]?.let {
+                val items = cart.items.sumOf { a -> a.offer.price * a.wanted }
+                cart to items + it - cashbackOn(cart.providerKey, items)
+            }
+        }
+        .filter { (_, estimate) -> best?.bill?.afterCashback?.let { estimate < it - 0.5 } ?: true }
         .minByOrNull { it.second }
 
     /** Every way to buy what the carts hold, cheapest first, with one or more sites. */
@@ -427,7 +474,10 @@ class CartComparison(val carts: List<SiteCart>, val result: BasketResult) {
             val bySite = picks.groupBy { it.option.providerKey }
             // A site with nothing to buy is just another plan with extra charges.
             if (bySite.size < chosen.size) return@mapNotNull null
-            OrderPlan(sites.filter { it in chosen }.map { OrderPart(it, bySite.getValue(it), charges.getValue(it)) })
+            OrderPlan(sites.filter { it in chosen }.map { site ->
+                val lines = bySite.getValue(site)
+                OrderPart(site, lines, charges.getValue(site), cashbackOn(site, lines.sumOf { it.option.cost }))
+            })
         }.sortedBy { it.total }
     }
 
