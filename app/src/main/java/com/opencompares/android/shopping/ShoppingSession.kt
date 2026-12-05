@@ -47,6 +47,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -226,7 +230,9 @@ class ShoppingSession(
     /** Debug builds: where tests may leave a file to check by hand. Null in release builds. */
     private val debugDir: java.io.File? = null,
     /** Where the charges seen on sites' bills are kept between runs, on the phone only; null keeps them in memory. */
-    private val feeFile: java.io.File? = null
+    private val feeFile: java.io.File? = null,
+    /** Where chats are kept on the phone, to open again after the app was closed; null keeps none. */
+    private val chatStore: ChatStore? = null
 ) {
     /** The charges each site showed on bills read lately, to tell what an order would cost there before filling. */
     private val fees: FeeBook = runCatching { feeFile?.takeIf { it.exists() }?.readText()?.let { FeeBook.parse(JSONArray(it)) } }
@@ -456,11 +462,6 @@ class ShoppingSession(
     /** Forget a site's saved results, e.g. after its login or address changed. */
     fun forgetSite(key: String) {
         pageCache.keys.removeAll { it.startsWith("$key|") }
-    }
-
-    init {
-        add { ChatEntry.FromAssistant(it, GREETING) }
-        agentSeen = entries.last().id
     }
 
     /**
@@ -1566,31 +1567,46 @@ class ShoppingSession(
      * the conversation can't be sent with them.
      */
     private fun compactAgentInput() {
-        val items = (0 until agentInput.length()).mapNotNull { agentInput.optJSONObject(it) }
+        agentInput = compacted(agentInput)
+    }
+
+    /**
+     * [input] as [compactAgentInput] leaves it, without changing [input]: what it changes is
+     * copied, so a chat can be kept while a run still uses the full conversation.
+     */
+    private fun compacted(input: JSONArray): JSONArray {
+        val items = (0 until input.length()).mapNotNull { input.optJSONObject(it) }
         val answered = items.filter { it.optString("type") == "function_call_output" }.map { it.optString("call_id") }.toSet()
         val called = items.filter { it.optString("type") == "function_call" }.map { it.optString("call_id") }.toSet()
         val kept = JSONArray()
         for (item in items) {
-            when (item.optString("type")) {
+            val out = when (item.optString("type")) {
                 "reasoning" -> continue
-                "function_call" -> if (item.optString("call_id") !in answered) continue
+                "function_call" -> if (item.optString("call_id") !in answered) continue else item
                 "function_call_output" -> {
                     if (item.optString("call_id") !in called) continue
                     val output = item.optString("output")
-                    if (output.length > OLD_OUTPUT_CHARS) item.put("output", output.take(OLD_OUTPUT_CHARS) + " … (cut short; its ids still work)")
+                    if (output.length > OLD_OUTPUT_CHARS) {
+                        copyOf(item).put("output", output.take(OLD_OUTPUT_CHARS) + " … (cut short; its ids still work)")
+                    } else item
                 }
                 else -> if (item.optString("role") == "user") {
                     when (val content = item.opt("content")) {
-                        is String -> item.put("content", withoutOldState(content))
+                        is String -> copyOf(item).put("content", withoutOldState(content))
                         // Photos from look_at: only their labels stay; what the agent saw is in its replies.
-                        is JSONArray -> item.put("content", photoLabels(content))
+                        is JSONArray -> copyOf(item).put("content", photoLabels(content))
+                        else -> item
                     }
-                }
+                } else item
             }
-            kept.put(item)
+            kept.put(out)
         }
-        agentInput = kept
+        return kept
     }
+
+    /** A copy of [item] with the same values, to change without changing [item]. */
+    private fun copyOf(item: JSONObject): JSONObject =
+        JSONObject().also { c -> item.keys().forEach { k -> c.put(k, item.get(k)) } }
 
     /** A message's text parts, with a note where its photos were. */
     private fun photoLabels(content: JSONArray): String {
@@ -1826,12 +1842,26 @@ class ShoppingSession(
      * Items already put in site carts stay there.
      */
     fun reset() {
+        // The chat so far stays in Past chats.
+        saveNow()
+        clearState()
+        startChat()
+        chatId = null
+        val store = chatStore ?: return
+        scope.launch { saveLock.withLock { withContext(Dispatchers.IO) { runCatching { store.setCurrent(null) } } } }
+    }
+
+    /** Stops whatever is running and forgets the chat, ready for a new one or a kept one. */
+    private fun clearState() {
         job?.cancel()
         job = null
         entries.clear()
         takenOut.clear()
         list = emptyList()
         takenOff = emptyList()
+        editBase = emptyList()
+        handEditBase = emptyList()
+        handEditCardId = null
         hasResults = false
         lastResult = null
         lastComparison = null
@@ -1847,9 +1877,183 @@ class ShoppingSession(
         book.clear()
         productPages.clear()
         agentInput = JSONArray()
+        shownCard = null
         work = ShoppingWork.Idle
+    }
+
+    /** A new chat's greeting. */
+    private fun startChat() {
         add { ChatEntry.FromAssistant(it, GREETING) }
         agentSeen = entries.last().id
+        chatStarted = System.currentTimeMillis()
+    }
+
+    // Keeping chats on the phone
+
+    /** The kept chat this one is, or null until it is first kept. */
+    private var chatId: String? = null
+
+    /** When this chat began. */
+    private var chatStarted = System.currentTimeMillis()
+
+    /** Kept chats, newest first, for Past chats. */
+    var pastChats by mutableStateOf<List<ChatSummary>>(emptyList())
+        private set
+
+    /** The kept chat on screen, if it has been kept yet. */
+    val openChatId: String? get() = chatId
+
+    /** One write to the chat files at a time, in the order they were asked for. */
+    private val saveLock = Mutex()
+
+    /**
+     * Keeps the chat as it is now, if the shopper has said anything in it. The chat is read
+     * here, at once; the file is written in the background.
+     */
+    fun saveNow() {
+        val store = chatStore ?: return
+        val first = entries.firstOrNull { it is ChatEntry.FromUser } as ChatEntry.FromUser? ?: return
+        val now = System.currentTimeMillis()
+        val text = runCatching { chatJson(now).toString() }
+            .onFailure { Log.w(TAG, "couldn't keep the chat", it) }
+            .getOrNull() ?: return
+        val id = chatId ?: newChatId().also { chatId = it }
+        val summary = ChatSummary(id, shortName(first.text.replace('\n', ' '), TITLE_CHARS), list.map { it.name }, now)
+        scope.launch {
+            val kept = saveLock.withLock { withContext(Dispatchers.IO) { runCatching { store.save(summary, text) }.getOrNull() } }
+            if (kept != null) pastChats = kept
+        }
+    }
+
+    private fun newChatId(): String =
+        java.lang.Long.toString(System.currentTimeMillis(), 36) + "-" + java.lang.Long.toString((Math.random() * 1e9).toLong(), 36)
+
+    /**
+     * Opens a kept chat in place of this one, which is kept first. Not while a run is working:
+     * the shopper stops it first.
+     */
+    fun openChat(id: String) {
+        val store = chatStore ?: return
+        if (work != ShoppingWork.Idle || id == chatId) return
+        saveNow()
+        scope.launch {
+            val chat = saveLock.withLock { withContext(Dispatchers.IO) { store.load(id) } }
+            if (chat == null || work != ShoppingWork.Idle) return@launch
+            clearState()
+            if (!restoreChat(id, chat)) {
+                startChat()
+                chatId = null
+                return@launch
+            }
+            saveLock.withLock { withContext(Dispatchers.IO) { runCatching { store.setCurrent(id) } } }
+        }
+    }
+
+    /** Deletes a kept chat; deleting the open one starts a new chat. */
+    fun deleteChat(id: String) {
+        val store = chatStore ?: return
+        if (id == chatId) {
+            if (work != ShoppingWork.Idle) return
+            clearState()
+            startChat()
+            chatId = null
+        }
+        scope.launch {
+            val kept = saveLock.withLock { withContext(Dispatchers.IO) { runCatching { store.delete(id) }.getOrNull() } }
+            if (kept != null) pastChats = kept
+        }
+    }
+
+    /** The chat as JSON: what's on screen, the list, the carts and the agent's conversation, photos left out. */
+    private fun chatJson(now: Long): JSONObject {
+        val shown = entries.toList()
+        val resultCard = shown.firstOrNull { it is ChatEntry.ResultCard && it.result === lastResult }?.id
+        val cartCard = shown.firstOrNull { it is ChatEntry.CartCard && it.comparison === lastComparison }?.id
+        val conversation = compacted(agentInput)
+        // Only listings the kept conversation still names: the rest of what was read is cut
+        // from it, so the agent can't ask for them by id anyway.
+        val named = LISTING_ID.findAll(conversation.toString()).map { it.value }.toSet()
+        return JSONObject()
+            .put("v", CHAT_VERSION)
+            .put("started", chatStarted)
+            .put("updated", now)
+            .put("entries", ChatJson.arr(shown, ChatJson::entry))
+            .put("list", ChatJson.arr(list, ChatJson::item))
+            .put("nextItemId", nextItemId)
+            .put("hasResults", hasResults)
+            .put("agentSeen", agentSeen)
+            .putOpt("lastResult", resultCard?.let { JSONObject().put("card", it) } ?: lastResult?.let { JSONObject().put("prices", ChatJson.basket(it)) })
+            .putOpt("lastComparison", cartCard?.let { JSONObject().put("card", it) } ?: lastComparison?.let { JSONObject().put("carts", ChatJson.comparison(it)) })
+            .put("owned", ChatJson.arr(owned, ChatJson::owned))
+            .put("cartContents", ChatJson.arr(cartContents.values.toList(), ChatJson::contents))
+            .put("changedCarts", JSONArray(changedCarts.toList()))
+            .put("takenOut", ChatJson.arr(takenOut.toList(), ChatJson::cart))
+            .put("takenOff", ChatJson.arr(takenOff) { t ->
+                JSONObject().put("item", ChatJson.item(t.item)).putOpt("plan", t.plan?.let(ChatJson::plan)).putOpt("cardId", t.cardId)
+            })
+            .put("editBase", ChatJson.arr(editBase, ChatJson::item))
+            .put("handEditBase", ChatJson.arr(handEditBase, ChatJson::item))
+            .putOpt("handEditCardId", handEditCardId)
+            .put("listings", ChatJson.arr(book.all.filter { it.id in named }, ChatJson::listing))
+            .put("nextListing", book.nextNumber)
+            .put("agentInput", conversation)
+    }
+
+    /**
+     * Puts the kept chat [chat] on screen as [id], after [clearState]. Returns false if it can't
+     * be read. Carts change by the hour, so an old chat's cart readings and what the app put in
+     * them are forgotten, and the chat says so.
+     */
+    private fun restoreChat(id: String, chat: JSONObject): Boolean = runCatching {
+        val shown = ChatJson.list(chat.optJSONArray("entries"), ChatJson::entry)
+        if (shown.isEmpty()) return false
+        val updated = chat.optLong("updated")
+        val age = System.currentTimeMillis() - updated
+        entries.addAll(shown)
+        nextId = shown.maxOf { it.id } + 1
+        list = ChatJson.list(chat.optJSONArray("list"), ChatJson::item)
+        nextItemId = maxOf(chat.optInt("nextItemId", 1), (list.maxOfOrNull { it.id } ?: 0) + 1)
+        hasResults = chat.optBoolean("hasResults")
+        agentSeen = chat.optLong("agentSeen", -1L)
+        fun card(o: JSONObject?) = o?.takeIf { it.has("card") }?.optLong("card")?.let { c -> shown.firstOrNull { it.id == c } }
+        val last = chat.optJSONObject("lastResult")
+        lastResult = (card(last) as? ChatEntry.ResultCard)?.result ?: last?.optJSONObject("prices")?.let(ChatJson::basket)
+        val carts = chat.optJSONObject("lastComparison")
+        lastComparison = (card(carts) as? ChatEntry.CartCard)?.comparison ?: carts?.optJSONObject("carts")?.let(ChatJson::comparison)
+        if (age < CARTS_KEPT_MS) {
+            owned = ChatJson.list(chat.optJSONArray("owned"), ChatJson::owned)
+            ChatJson.list(chat.optJSONArray("cartContents"), ChatJson::contents).forEach { cartContents[it.providerKey] = it }
+            changedCarts.addAll(ChatJson.strings(chat.optJSONArray("changedCarts")))
+        }
+        takenOut.addAll(ChatJson.list(chat.optJSONArray("takenOut"), ChatJson::cart))
+        takenOff = ChatJson.list(chat.optJSONArray("takenOff")) { t ->
+            TakenOff(ChatJson.item(t.getJSONObject("item")), t.optJSONObject("plan")?.let(ChatJson::plan), if (t.isNull("cardId")) null else t.optLong("cardId"))
+        }
+        editBase = ChatJson.list(chat.optJSONArray("editBase"), ChatJson::item)
+        handEditBase = ChatJson.list(chat.optJSONArray("handEditBase"), ChatJson::item)
+        handEditCardId = if (chat.isNull("handEditCardId")) null else chat.optLong("handEditCardId")
+        book.restore(ChatJson.list(chat.optJSONArray("listings"), ChatJson::listing), chat.optInt("nextListing", 1))
+        agentInput = chat.optJSONArray("agentInput") ?: JSONArray()
+        chatStarted = chat.optLong("started", updated)
+        chatId = id
+        if (age > OLD_CHAT_MS) {
+            val note = "$OLD_CHAT_NOTE${whenText(updated)}. Prices and carts may have changed since: ask me to search again, or read a cart again, before you buy."
+            val lastEntry = entries.last()
+            if (lastEntry is ChatEntry.FromAssistant && lastEntry.text.startsWith(OLD_CHAT_NOTE)) entries.removeAt(entries.lastIndex)
+            add { ChatEntry.FromAssistant(it, note) }
+        }
+        true
+    }.onFailure {
+        Log.w(TAG, "couldn't open a kept chat", it)
+        clearState()
+    }.getOrDefault(false)
+
+    /** "yesterday at 6:40 pm", "12 Nov at 9:05 am". */
+    private fun whenText(millis: Long): String {
+        val day = android.text.format.DateUtils.getRelativeTimeSpanString(
+            millis, System.currentTimeMillis(), android.text.format.DateUtils.DAY_IN_MILLIS
+        ).toString()
+        return "$day at ${timeOf(millis)}"
     }
 
     /**
@@ -3185,9 +3389,59 @@ class ShoppingSession(
         entries += make(nextId++)
     }
 
+    // Last in the class: every property it uses is set up by now.
+    init {
+        // The chat open last comes back if it's from the last day; older ones wait in Past chats.
+        val store = chatStore
+        val restored = store != null && runCatching {
+            pastChats = store.list()
+            val id = store.currentId()
+            val recent = pastChats.firstOrNull { it.id == id && System.currentTimeMillis() - it.updatedMillis < REOPEN_MS }
+            recent != null && store.load(recent.id)?.let { restoreChat(recent.id, it) } == true
+        }.getOrDefault(false)
+        if (!restored) startChat()
+        if (store != null) {
+            // Keeps the chat a moment after each change, so closing the app (or Android closing
+            // it to free memory) loses nothing.
+            scope.launch {
+                snapshotFlow { SaveKey(entries.toList(), list, takenOff, cartContents.toMap(), changedCarts.toList(), work == ShoppingWork.Idle) }
+                    .drop(1)
+                    .collectLatest {
+                        delay(SAVE_DELAY_MS)
+                        saveNow()
+                    }
+            }
+        }
+    }
+
+    /** What, when it changes, means the chat should be kept again. */
+    private data class SaveKey(
+        val entries: List<ChatEntry>,
+        val list: List<WantedItem>,
+        val takenOff: List<TakenOff>,
+        val carts: Map<String, CartContents>,
+        val changed: List<String>,
+        val idle: Boolean
+    )
+
     companion object {
         const val GREETING = "What do you want to buy? Tell me your list, like \"2 litres milk, a dozen eggs, 1 kg atta and Maggi\"."
         private const val TAG = "OCShop"
+        /** Kept chats' file format. */
+        private const val CHAT_VERSION = 1
+        /** A kept chat's title in Past chats, from its first message, at most. */
+        private const val TITLE_CHARS = 60
+        /** How long after a change the chat is kept, so a burst of changes is one write. */
+        private const val SAVE_DELAY_MS = 800L
+        /** The chat open when the app closed comes back on its own if it changed this recently. */
+        private const val REOPEN_MS = 24 * 60 * 60_000L
+        /** A kept chat this old is opened with a note that prices and carts may have changed. */
+        private const val OLD_CHAT_MS = 3 * 60 * 60_000L
+        private const val OLD_CHAT_NOTE = "This chat is from "
+        /** A listing's id as the agent sees it: "L12". */
+        private val LISTING_ID = Regex("""\bL\d+\b""")
+        /** A kept chat's cart readings, and what the app put in carts, count for this long. */
+        private const val CARTS_KEPT_MS = 12 * 60 * 60_000L
         /** Ends the shopper's words in a message to the agent, after the app's state. */
         private const val SHOPPER_SAYS = "\n\nShopper: "
         /** How long fill_carts waits for the shopper to choose the carts before taking it as no. */

@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.AutoMode
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.RestartAlt
@@ -216,6 +217,7 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
     // The app opens on the shopping chat; the sites are one tap away underneath it.
     var showChat by rememberSaveable { mutableStateOf(true) }
     var confirmReset by remember { mutableStateOf(false) }
+    var showPastChats by remember { mutableStateOf(false) }
     var chatMenuOpen by remember { mutableStateOf(false) }
     var showAutoMode by remember { mutableStateOf(false) }
     if (showAutoMode) {
@@ -249,7 +251,7 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
             title = { Text("Start a new list?") },
             text = {
                 Text(
-                    "This clears your list and the prices found so far." +
+                    "This chat goes to Past chats, where you can open it again, and a new one starts with an empty list." +
                         if (viewModel.shopping.filledCarts) " Items the app added to site carts stay there; remove them from the totals card first if you don't want them." else ""
                 )
             },
@@ -260,6 +262,26 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                 }) { Text("New list") }
             },
             dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("Cancel") } }
+        )
+    }
+    if (showPastChats) {
+        val shopping = viewModel.shopping
+        PastChatsDialog(
+            chats = shopping.pastChats,
+            openId = shopping.openChatId,
+            busy = shopping.work != ShoppingWork.Idle,
+            onOpen = { id ->
+                showPastChats = false
+                shopping.openChat(id)
+                showChat = true
+            },
+            onDelete = shopping::deleteChat,
+            onNewList = if (shopping.canReset) ({
+                showPastChats = false
+                shopping.reset()
+                showChat = true
+            }) else null,
+            onDismiss = { showPastChats = false }
         )
     }
     // A site opened full screen to log in and set the address, with a checklist under it.
@@ -415,6 +437,14 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                                             }
                                         )
                                     }
+                                    DropdownMenuItem(
+                                        text = { Text("Past chats") },
+                                        leadingIcon = { Icon(Icons.Filled.History, contentDescription = null) },
+                                        onClick = {
+                                            chatMenuOpen = false
+                                            showPastChats = true
+                                        }
+                                    )
                                     DropdownMenuItem(
                                         text = { Text(if (viewModel.autoMode) "Auto mode: on" else "Auto mode: off") },
                                         leadingIcon = { Icon(Icons.Filled.AutoMode, contentDescription = null) },

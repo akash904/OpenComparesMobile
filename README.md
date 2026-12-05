@@ -66,6 +66,7 @@ Run the unit tests:
 - Location is used only to show your area and is passed only to the marketplace pages you open, when they ask for it. If you type an area instead, Android's geocoder looks it up (on most phones this is a Google service).
 - To show whether you're logged in, the app checks only whether a site has a login token; it never reads or stores the token.
 - If you sign in with ChatGPT, the tokens are encrypted on your phone and are never sent anywhere except OpenAI. AI requests use your own ChatGPT plan and count toward its limits. A comparison sends only the product names, pack sizes, prices, delivery times and stock shown in the prices list; it never sends page addresses, your location or your marketplace accounts. The shopping chat sends what you type and the same product details for the listings it found. You can sign out at any time, which also ends the session at OpenAI.
+- Your chats are kept in the app's private storage on your phone so you can open them again under Past chats. They're excluded from Android backups, and you can delete any of them. Product photos aren't kept, only their links on the sites.
 - The app only puts items in a site's cart after you confirm, and never places an order or opens payment.
 
 ## Contributing

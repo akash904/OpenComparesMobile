@@ -23,12 +23,13 @@ data class Listing(val id: String, val site: String, val offer: Offer, val query
 class ListingBook {
     private val byId = LinkedHashMap<String, Listing>()
     private val byKey = HashMap<String, String>()
+    private var next = 1
 
     /** The id for this listing, the same one as before if the agent has seen it already. */
     fun idFor(site: String, offer: Offer, query: String): String {
         val key = "$site|${offer.name.lowercase()}|${offer.price}"
         byKey[key]?.let { return it }
-        val id = "L${byId.size + 1}"
+        val id = "L${next++}"
         byId[id] = Listing(id, site, offer, query)
         byKey[key] = id
         return id
@@ -36,9 +37,29 @@ class ListingBook {
 
     operator fun get(id: String): Listing? = byId[id.trim().uppercase()]
 
+    /** Every listing given an id so far, in order. */
+    val all: List<Listing> get() = byId.values.toList()
+
+    /**
+     * Gives out [listings]' ids again, as when a kept chat is opened. Ids the chat had but
+     * didn't keep are never given out again, so an old id can't come to mean another listing.
+     */
+    fun restore(listings: List<Listing>, nextNumber: Int) {
+        clear()
+        for (l in listings) {
+            byId[l.id] = l
+            byKey["${l.site}|${l.offer.name.lowercase()}|${l.offer.price}"] = l.id
+        }
+        next = maxOf(nextNumber, (listings.mapNotNull { it.id.removePrefix("L").toIntOrNull() }.maxOrNull() ?: 0) + 1)
+    }
+
+    /** The number the next new listing's id gets. */
+    val nextNumber: Int get() = next
+
     fun clear() {
         byId.clear()
         byKey.clear()
+        next = 1
     }
 }
 
