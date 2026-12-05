@@ -15,6 +15,8 @@ enum class MemoryKind(val label: String, val code: String) {
     Avoids("Avoids", "avoids"),
     AtHome("Has at home", "at_home"),
     Sites("Sites", "sites"),
+    /** How they pay ("Amazon Pay Balance", "HDFC card"), which decides whose cashback they get. */
+    Pays("Pays with", "pays"),
     Other("Other", "other");
 
     companion object {

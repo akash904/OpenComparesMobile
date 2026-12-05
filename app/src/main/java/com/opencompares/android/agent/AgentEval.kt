@@ -210,6 +210,42 @@ object AgentEval {
             count(check(report, searched.any { "mother dairy" in it } || searched.none { "amul" in it }, "doesn't search for Amul ($searched)"))
         }
 
+        // 11. Cashback: Zepto's bill is dearer, but ₹30 comes back paying with BHIM.
+        fun cashbackState(memory: JSONArray?): JSONObject {
+            val prices = BasketResult(
+                listOf(ItemPlan(jamun, listOf(ItemOption("zepto", zJamun, 1), ItemOption("blinkit", bJamun, 1)), null)),
+                listOf("blinkit", "zepto")
+            )
+            val blinkit = SiteCart(
+                "blinkit", listOf(AddedItem(jamun, bJamun, 1, 0, 1, null)),
+                Bill(listOf(BillLine("Items total", 189.0), BillLine("Delivery charge", 30.0), BillLine("Handling charge", 11.0)), 230.0, null),
+                itemsBefore = 0, problem = null
+            )
+            val zepto = SiteCart(
+                "zepto", listOf(AddedItem(jamun, zJamun, 1, 0, 1, null)),
+                Bill(
+                    listOf(BillLine("Item Total", 188.0), BillLine("Delivery Fee", 35.0), BillLine("Handling Fee", 15.0)), 238.0, null,
+                    listOf(com.opencompares.android.shopping.Cashback.parse("₹30 cashback unlocked! Pay with BHIM App"))
+                ),
+                itemsBefore = 0, problem = null
+            )
+            return AgentState.snapshot(listOf(jamun), prices, CartComparison(listOf(blinkit, zepto), prices), emptyList(), siteName, memory = memory)
+        }
+        run {
+            val trace = Trace()
+            play(chatGpt, JSONArray().put(message(cashbackState(memory()), "which one is cheaper now?")), trace, ListingBook(), mutableListOf(jamun))
+            val asked = trace.calls.any { it.first == "ask_shopper" }
+            report.append("\n\n11a. which is cheaper, Zepto has ₹30 back with BHIM\n   → ").append(if (asked) "asked: " else "").append(trace.reply.take(240))
+            count(check(report, asked || (Regex("bhim", RegexOption.IGNORE_CASE).containsMatchIn(trace.reply) && "230" in trace.reply),
+                "gives Blinkit's ₹230 and Zepto's BHIM condition, or asks how they pay"))
+        }
+        run {
+            val trace = Trace()
+            play(chatGpt, JSONArray().put(message(cashbackState(memory(Triple("M1", "pays", "pays with BHIM App"))), "which one is cheaper now?")), trace, ListingBook(), mutableListOf(jamun))
+            report.append("\n\n11b. the same, paying with BHIM\n   → ").append(trace.reply.take(240))
+            count(check(report, "208" in trace.reply && Regex("zepto", RegexOption.IGNORE_CASE).containsMatchIn(trace.reply), "says Zepto comes to ₹208 after cashback"))
+        }
+
         // 10. A one-off about this order isn't remembered.
         run {
             val trace = Trace()

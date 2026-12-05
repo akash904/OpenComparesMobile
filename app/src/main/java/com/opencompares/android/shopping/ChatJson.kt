@@ -182,11 +182,13 @@ object ChatJson {
     private fun bill(b: Bill): JSONObject = JSONObject()
         .put("lines", arr(b.lines) { JSONObject().put("label", it.label).num("amount", it.amount) })
         .num("toPay", b.toPay).num("freeDeliveryAbove", b.freeDeliveryAbove)
+        .put("cashback", JSONArray(b.cashback.map { it.text }))
 
     private fun bill(o: JSONObject): Bill = Bill(
         list(o.optJSONArray("lines")) { BillLine(it.getString("label"), it.getDouble("amount")) },
         o.getDouble("toPay"),
-        o.dbl("freeDeliveryAbove")
+        o.dbl("freeDeliveryAbove"),
+        strings(o.optJSONArray("cashback")).map(Cashback::parse)
     )
 
     private fun added(a: AddedItem): JSONObject = JSONObject().put("item", item(a.item)).put("offer", offer(a.offer))

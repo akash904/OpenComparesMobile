@@ -570,6 +570,7 @@ private fun SiteBill(
             }
         }
         bill.extra?.takeIf { it > 0.5 }?.let { Hint("Charges add ${formatRupees(it)} on top of the items.") }
+        CashbackHints(bill)
         bill.freeDeliveryGap?.let { gap ->
             Hint("Free delivery above ${formatRupees(bill.freeDeliveryAbove!!)}: add ${formatRupees(gap)} more to save the ${formatRupees(bill.deliveryFee)} fee.")
         } ?: bill.freeDeliveryAbove?.let { Hint("Free delivery above ${formatRupees(it)}.") }
@@ -658,6 +659,7 @@ fun CartContentsView(contents: CartContents, siteName: String, onOpenCart: (Stri
             Hint("${formatRupees(gap)} more for free delivery (above ${formatRupees(bill.freeDeliveryAbove!!)}); delivery is ${formatRupees(bill.deliveryFee)} now.")
         }
         bill?.extra?.takeIf { it > 0.5 }?.let { Hint("Charges add ${formatRupees(it)} on top of the items.") }
+        CashbackHints(bill)
         if (bill == null) Hint("Its bill couldn't be read; open the cart to see it.")
         contents.lines.forEach { line ->
             Spacer(Modifier.height(6.dp))
@@ -825,6 +827,7 @@ fun CartsBar(
                         }
                     }
                     bill?.extra?.takeIf { it > 0.5 }?.let { Hint("Charges add ${formatRupees(it)} on top of the items.") }
+                    CashbackHints(bill)
                     bill?.freeDeliveryGap?.let { Hint("${formatRupees(it)} more for free delivery.") }
                     Row(Modifier.horizontalScroll(rememberScrollState())) {
                         TextButton(onClick = { onRecheck(site) }, enabled = !busy) { Text("Read again") }
@@ -846,6 +849,18 @@ fun CartsBar(
             emptyNote?.let { Hint("$it, as last read.") }
         }
     }
+}
+
+/**
+ * A bill's cashback offers, in the site's own words, apart from what it says to pay: money back
+ * after paying, often only when paying a certain way.
+ */
+@Composable
+private fun CashbackHints(bill: com.opencompares.android.shopping.Bill?) {
+    val offers = bill?.cashback.orEmpty()
+    if (offers.isEmpty()) return
+    offers.forEach { Hint("Cashback: ${it.text}") }
+    Hint("Paid back after you pay; not taken off the total above.")
 }
 
 private fun timeOfDay(millis: Long): String =

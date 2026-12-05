@@ -99,7 +99,7 @@ object ShoppingAgent {
 
         Memory (when the app state has "memory"):
         - memory is what the shopper told you before that still holds: their household, brands and pack sizes they
-          like, what they avoid, staples they usually have at home, sites they use or don't. Use it without being
+          like, what they avoid, staples they usually have at home, sites they use or don't, how they pay. Use it without being
           asked: size a list for their household, prefer their brands and sizes when those fit, leave out what they
           usually have at home and say so in a few words ("left out salt and oil, which you usually have"), and
           respect what they avoid. What the shopper says now always wins over memory.
@@ -188,6 +188,13 @@ object ShoppingAgent {
           anything, and shows it to the shopper in the Your carts bar: use it when asked what is in a cart, when the shopper changed a cart
           on the site itself, or when a bill may have changed since it was read. cart_contents in the state is what
           each cart held when last read, with read_minutes_ago.
+        - A bill's cashback lists the offers its cart page shows: money back after paying, mostly only when paying a
+          certain way (pay_with: Amazon Pay Balance, a bank's card, a UPI app). It is never off to_pay, and up_to
+          amounts are only a maximum. Mention an offer when its amount_back could change which site is cheapest, with
+          its condition ("Amazon is ₹470; ₹30 back if you pay with Amazon Pay Balance"). Count it in a comparison only
+          when memory or the shopper says they pay that way and the offer is unlocked or its amount is certain, and
+          then call that total "after cashback". When it would decide the cheapest site and you don't know how they
+          pay, ask once with ask_shopper, and remember the answer (kind pays).
         - Items the shopper put in a cart themselves (added_by_shopper) are theirs: never take them out or empty that
           cart unless the shopper asked. apply_plan already keeps them and won't add the same item twice.
         - When the shopper asks to compare a cart they filled on a site ("compare my Zepto cart"), call update_list
@@ -310,7 +317,7 @@ object ShoppingAgent {
     val rememberParams = schema(
         "kind" to JSONObject().put("type", "string")
             .put("enum", JSONArray(com.opencompares.android.shopping.MemoryKind.entries.map { it.code }))
-            .put("description", "household, prefers (brands, sizes), avoids, at_home (staples they usually have), sites, or other"),
+            .put("description", "household, prefers (brands, sizes), avoids, at_home (staples they usually have), sites, pays (how they pay: Amazon Pay Balance, a bank's card, a UPI app), or other"),
         "fact" to string("The fact, short and in the shopper's words, like \"4 people at home\" or \"always Amul butter\""),
         "replaces" to string("The id of the remembered fact this one changes, like M3; empty for a new fact")
     )

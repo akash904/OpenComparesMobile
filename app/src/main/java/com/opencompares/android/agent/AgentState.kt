@@ -76,6 +76,21 @@ object AgentState {
             })
             .put("free_delivery_above", c.bill?.freeDeliveryAbove?.let { rupees(it) } ?: JSONObject.NULL)
             .put("short_of_free_delivery", c.bill?.freeDeliveryGap?.let { rupees(it) } ?: JSONObject.NULL)
+            .put("cashback", cashback(c.bill))
+    }
+
+    /** A bill's cashback offers, apart from what it says to pay: each as the site said it, read. */
+    fun cashback(bill: com.opencompares.android.shopping.Bill?): JSONArray = JSONArray().apply {
+        bill?.cashback?.forEach { c ->
+            put(
+                JSONObject()
+                    .put("offer", c.text)
+                    .put("amount_back", c.amount?.let { rupees(it) } ?: JSONObject.NULL)
+                    .put("up_to", c.upTo)
+                    .put("unlocked", c.unlocked)
+                    .put("pay_with", c.payWith ?: JSONObject.NULL)
+            )
+        }
     }
 
     private fun item(item: WantedItem): JSONObject = JSONObject()
@@ -191,6 +206,7 @@ object AgentState {
                 bill?.charges?.forEach { put(JSONObject().put("label", it.label).put("amount", rupees(it.amount))) }
             })
             .put("free_delivery_above", bill?.freeDeliveryAbove?.let { rupees(it) } ?: JSONObject.NULL)
+            .put("cashback", cashback(bill))
             .put("comparable", comparable)
             .put("why_not_comparable", why ?: JSONObject.NULL)
             .put("lines", JSONArray().apply {

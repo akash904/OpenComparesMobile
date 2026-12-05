@@ -137,5 +137,21 @@
   }
   if (label && amounts.length) flush();
 
-  return JSON.stringify({ found: toPay !== null, rows: rows, toPay: toPay, freeDeliveryAbove: freeAbove });
+  // Cashback offers the cart page shows ("₹10 cashback unlocked! Pay with Amazon Pay Balance",
+  // "Get upto ₹75 instant cashback with BHIM App"): money back after paying, often only when paying
+  // a certain way, so the app reports them apart from the bill. Each with the words around it,
+  // which usually say how to pay.
+  var CASHBACK_RE = /cash ?back|(?:₹|rs\.?)\s?[\d,]+\s?back\b|\d+\s?%\s?back\b/i;
+  var cashback = [];
+  for (var c = 0; c < all.length && cashback.length < 4; c++) {
+    if (!CASHBACK_RE.test(all[c].text) || all[c].struck) continue;
+    var holder = all[c].el;
+    for (var up = 0; up < 3 && holder.parentElement && (holder.textContent || "").length < 50; up++) holder = holder.parentElement;
+    var said = (holder.innerText || holder.textContent || "").replace(/\s+/g, " ").trim()
+      .replace(/\s*view (all )?(payment )?offers.*$/i, "");
+    if (said.length > 140) said = all[c].text;
+    if (said && cashback.indexOf(said) < 0) cashback.push(said);
+  }
+
+  return JSON.stringify({ found: toPay !== null, rows: rows, toPay: toPay, freeDeliveryAbove: freeAbove, cashback: cashback });
 })();

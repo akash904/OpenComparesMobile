@@ -31,8 +31,46 @@ data class BillLine(val label: String, val amount: Double) {
     }
 }
 
-/** A site's bill, as shown on its cart page. */
-data class Bill(val lines: List<BillLine>, val toPay: Double, val freeDeliveryAbove: Double?) {
+/**
+ * A cashback offer a cart page shows: money back after paying, often only when paying a certain
+ * way. Never part of what the bill says to pay. [text] is the site's own words.
+ */
+data class Cashback(
+    val text: String,
+    /** Rupees back on this order, when the offer says; null for "₹30 back for every additional item". */
+    val amount: Double?,
+    /** The amount is a maximum ("up to ₹75"). */
+    val upTo: Boolean,
+    /** The cart already qualifies ("cashback unlocked"). */
+    val unlocked: Boolean,
+    /** How to pay to get it ("Amazon Pay Balance", "BHIM App"); null when it doesn't say. */
+    val payWith: String?
+) {
+    companion object {
+        private val AMOUNT = Regex("""(?:₹|rs\.?)\s?([\d,]+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
+        private val PER_ITEM = Regex("""\b(?:every|each|per)\b|additional item|more items?""", RegexOption.IGNORE_CASE)
+        private val UP_TO = Regex("""\bup ?to\b""", RegexOption.IGNORE_CASE)
+        private val UNLOCKED = Regex("""unlocked|you(?:'ll| will)? get|earned|will be credited""", RegexOption.IGNORE_CASE)
+        private val PAY_WITH = Regex("""(?:pay(?:ing)?\s+)?(?:with|using|via)\s+(.+?)\s*(?:[.!,]|$)""", RegexOption.IGNORE_CASE)
+
+        fun parse(text: String): Cashback {
+            val clean = text.replace(Regex("\\s+"), " ").trim()
+            val amount = if (PER_ITEM.containsMatchIn(clean)) null
+            else AMOUNT.find(clean)?.groupValues?.get(1)?.replace(",", "")?.toDoubleOrNull()
+            val payWith = PAY_WITH.findAll(clean).lastOrNull()?.groupValues?.get(1)?.trim()
+                ?.takeIf { it.length in 3..40 && it.first().isLetter() }
+            return Cashback(clean, amount, UP_TO.containsMatchIn(clean), UNLOCKED.containsMatchIn(clean), payWith)
+        }
+    }
+}
+
+/** A site's bill, as shown on its cart page, with its cashback offers apart from it. */
+data class Bill(
+    val lines: List<BillLine>,
+    val toPay: Double,
+    val freeDeliveryAbove: Double?,
+    val cashback: List<Cashback> = emptyList()
+) {
     val itemTotal: Double? get() = lines.firstOrNull { it.kind == ChargeKind.Items }?.amount
 
     /** Everything that isn't the items: fees, minus discounts. */
@@ -77,7 +115,9 @@ object BillParser {
             val amount = o.optDouble("amount").takeIf { !it.isNaN() } ?: return@mapNotNull null
             BillLine(label, amount)
         }
-        return Bill(lines, toPay, json.optDouble("freeDeliveryAbove").takeIf { !it.isNaN() && it > 0 })
+        val offers = json.optJSONArray("cashback")
+        val cashback = (0 until (offers?.length() ?: 0)).mapNotNull { i -> offers!!.optString(i).trim().ifEmpty { null }?.let(Cashback::parse) }
+        return Bill(lines, toPay, json.optDouble("freeDeliveryAbove").takeIf { !it.isNaN() && it > 0 }, cashback)
     }
 }
 
