@@ -177,11 +177,12 @@ fun SitesCard(
 }
 
 @Composable
-private fun PlaceEditor(
+internal fun PlaceEditor(
     placeLookup: PlaceLookup,
     onUsePhoneLocation: () -> Unit,
     onUseTypedPlace: (String) -> Unit,
-    onClose: () -> Unit
+    /** Closes the editor; null where it always shows (the first-run setup), so no Close button. */
+    onClose: (() -> Unit)?
 ) {
     var text by rememberSaveable { mutableStateOf("") }
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
@@ -207,7 +208,7 @@ private fun PlaceEditor(
         if (placeLookup is PlaceLookup.Failed) {
             Text(placeLookup.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
-        TextButton(onClick = onClose) { Text("Close") }
+        onClose?.let { TextButton(onClick = it) { Text("Close") } }
     }
 }
 

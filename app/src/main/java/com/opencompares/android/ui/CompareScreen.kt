@@ -37,6 +37,7 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.AutoMode
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.MoreVert
@@ -378,6 +379,69 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
     val chatGptViewModel: ChatGptViewModel = viewModel()
     val chatGptState by chatGptViewModel.state.collectAsStateWithLifecycle()
 
+    // First-run setup: opens by itself on a new install (settings loaded, ChatGPT not connected,
+    // never finished or skipped), and from the menu any time. While a site is open full screen
+    // to log in, the setup waits behind it and comes back at the same step.
+    var setupStep by rememberSaveable { mutableStateOf(0) }
+    var showSetup by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(settings != null, chatGptState is AccountState.Loading) {
+        val loaded = settings ?: return@LaunchedEffect
+        if (showSetup == null && chatGptState !is AccountState.Loading) {
+            showSetup = !loaded.setupDone && chatGptState !is AccountState.SignedIn
+        }
+    }
+    LaunchedEffect(setupStep, showSetup) {
+        // The login step shows each site's state as it is now.
+        if (showSetup == true && setupStep == 4) viewModel.refreshStatuses(store)
+    }
+    if (showSetup == true && setupSite == null && settings != null) {
+        val signedIn = chatGptState as? AccountState.SignedIn
+        FirstRunSetup(
+            step = setupStep,
+            onStep = { setupStep = it },
+            actions = SetupActions(
+                chatGptConnected = signedIn?.hasPlanUsage == true,
+                chatGptAccount = signedIn?.email,
+                onSignIn = { showChatGpt = true },
+                deliveryText = viewModel.deliveryPlace?.label ?: viewModel.addressText,
+                usingTypedPlace = viewModel.deliveryPlace != null,
+                placeLookup = viewModel.placeLookup,
+                onUsePhoneLocation = {
+                    viewModel.usePhoneLocation()
+                    requestLocation()
+                },
+                onUseTypedPlace = viewModel::useTypedPlace,
+                sites = viewModel.providers.map { p ->
+                    SetupSite(
+                        key = p.key,
+                        name = p.displayName,
+                        on = p.key in settings.selectedProviders,
+                        loggedIn = viewModel.siteStatus[p.key]?.login == com.opencompares.android.sites.LoginState.In,
+                        guest = p.key in viewModel.skippedLogin
+                    )
+                },
+                onSiteOn = viewModel::setSiteOn,
+                onOpenSite = { key ->
+                    setupSite = key
+                    showChat = false
+                    viewModel.goHome(key)
+                    viewModel.openFullscreen(key)
+                },
+                onGuest = viewModel::skipLogin,
+                onCheckSites = { viewModel.refreshStatuses(store) },
+                onFinish = { tryList ->
+                    showSetup = false
+                    setupStep = 0
+                    viewModel.finishSetup()
+                    if (tryList != null) {
+                        showChat = true
+                        viewModel.sendShopping(store, tryList)
+                    }
+                }
+            )
+        )
+    }
+
     Scaffold(
         topBar = {
             // Only over the chat: the sites get one slim bar of their own, so pages keep the room.
@@ -460,6 +524,15 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                                         onClick = {
                                             chatMenuOpen = false
                                             showPastChats = true
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Set up again") },
+                                        leadingIcon = { Icon(Icons.Filled.Checklist, contentDescription = null) },
+                                        onClick = {
+                                            chatMenuOpen = false
+                                            setupStep = 0
+                                            showSetup = true
                                         }
                                     )
                                     DropdownMenuItem(

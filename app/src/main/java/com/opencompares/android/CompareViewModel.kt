@@ -315,6 +315,19 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
     /** What the fill dialog starts with for what a cart holds already: the last choice, else Match my list. */
     val fillMode: FillMode get() = FillMode.of(settings?.fillMode) ?: FillMode.Match
 
+    /** The shopper finished or skipped the first-run setup: it doesn't open by itself again. */
+    fun finishSetup() {
+        val current = settings ?: return
+        if (!current.setupDone) saveSettings(current.copy(setupDone = true))
+    }
+
+    /** Turns a site on or off from the setup; at least one stays on. */
+    fun setSiteOn(key: String, on: Boolean) {
+        val current = settings ?: return
+        val next = if (on) current.selectedProviders + key else current.selectedProviders - key
+        if (next.isNotEmpty()) saveSettings(current.copy(selectedProviders = next))
+    }
+
     fun setAutoMode(on: Boolean, emptyFirst: Boolean) {
         val current = settings ?: return
         saveSettings(current.copy(autoMode = on, autoEmptyFirst = emptyFirst))
