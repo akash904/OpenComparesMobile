@@ -134,7 +134,11 @@ data class PageOffers(
     /** How the page is built around its first prices (tags and classes, no text), for reports. */
     val probe: List<String> = emptyList(),
     /** Listings left out as the site's other store's (Flipkart Minutes). */
-    val otherStore: Int = 0
+    val otherStore: Int = 0,
+    /** A selector for this site's product cards that this read found, to try first next time. */
+    val learnedCard: String? = null,
+    /** Cards found through the selector the read was given, rather than grown from a price. */
+    val viaHint: Int = 0
 )
 
 /** Reads a rupee amount from text like "₹1,299", "Rs. 45.50" or "INR 99". */
@@ -203,6 +207,8 @@ object OfferParser {
             idCards = json.optInt("idCards", 0),
             textLength = json.optInt("textLength", -1),
             probe = json.optJSONArray("probe")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotEmpty() } }.orEmpty(),
+            learnedCard = json.optJSONObject("learned")?.optNullableString("card"),
+            viaHint = json.optInt("viaHint", 0),
             readAtMillis = nowMillis
         )
     }

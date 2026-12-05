@@ -47,9 +47,14 @@ class PriceReader(context: Context) {
         views.map { (key, view) -> async { readOne(key, view, js) } }.awaitAll()
     }
 
-    /** Reads one pane. */
-    suspend fun read(key: String, view: WebView?): PaneReadResult =
-        readOne(key, view, withContext(Dispatchers.IO) { script })
+    /**
+     * Reads one pane. [cardHint] is a selector for the site's product cards learned from earlier
+     * reads: tried first for each price, the usual way otherwise.
+     */
+    suspend fun read(key: String, view: WebView?, cardHint: String? = null): PaneReadResult {
+        val js = withContext(Dispatchers.IO) { script }
+        return readOne(key, view, if (cardHint == null) js else js.replace(HINT_SLOT, JSONObject().put("card", cardHint).toString()))
+    }
 
     private suspend fun readOne(key: String, view: WebView?, js: String): PaneReadResult {
         if (view == null) return PaneReadResult.NotLoaded(key)
@@ -84,6 +89,8 @@ class PriceReader(context: Context) {
 
     private companion object {
         const val SCRIPT_ASSET = "price_extractor.js"
+        /** Where the script takes a card hint; left as it is, the hint is null. */
+        const val HINT_SLOT = "/*OC_HINT*/null"
         const val READ_TIMEOUT_MS = 8_000L
         const val TAG = "OCPrices"
     }

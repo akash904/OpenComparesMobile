@@ -10,6 +10,10 @@
  *          quantityText, etaText, inStock, canAdd, link, top}], scannedPrices}
  */
 (function () {
+  // What the app learned about this site's product cards from earlier reads ({card: selector}),
+  // tried before growing a card from each price; null when nothing is learned yet.
+  var HINT = /*OC_HINT*/null;
+  var viaHint = 0;
   var MAX_PRODUCTS = 40;
   var PRICE_RE = /^(?:₹|rs\.?|inr)\s?\d[\d,]*(?:\.\d{1,2})?$/i;
   // "Rs" and "INR" only as words: "Years 2-3" is no price.
@@ -143,6 +147,20 @@
     return null;
   }
 
+  // The selling price of a card that shows more than one: the one in clearly bigger type than
+  // every other; null when two are the same size.
+  function mainPrice(card) {
+    var inCard = [];
+    for (var k = 0; k < priceEls.length; k++) {
+      if (!priceEls[k].struck && card.contains(priceEls[k].el)) {
+        inCard.push({ pe: priceEls[k], size: parseFloat(getComputedStyle(priceEls[k].el).fontSize) || 0 });
+      }
+    }
+    inCard.sort(function (x, y) { return y.size - x.size; });
+    if (inCard.length < 2 || inCard[0].size < inCard[1].size * 1.15) return null;
+    return inCard[0].pe;
+  }
+
   // 2. Grow each selling price into the largest ancestor that still holds just one product.
   var cards = [];
   var seen = [];
@@ -157,9 +175,23 @@
       var oneTime = seen.indexOf(card) < 0 && /\bone-time purchase\b/i.test(text(card)) ? normalPrice(card) : null;
       if (oneTime) pe = oneTime;
     } else {
-      for (var a = pe.el.parentElement, depth = 0; a && a !== document.body && depth < 10; a = a.parentElement, depth++) {
-        if (sellingPricesIn(a) > 1) break;
-        card = a;
+      // The learned card first: it holds a card together where growing would stop short.
+      if (HINT && HINT.card) {
+        var h = null;
+        try { h = pe.el.closest(HINT.card); } catch (e) { HINT = null; }
+        if (h && h !== document.body && seen.indexOf(h) < 0) {
+          var n = sellingPricesIn(h);
+          // A card showing a smaller second price too (a unit price): its selling price is the
+          // biggest. Prices of one size are two products in one box: the hint doesn't fit.
+          var main = n === 1 ? pe : n <= 3 ? mainPrice(h) : null;
+          if (main) { pe = main; card = h; viaHint++; }
+        }
+      }
+      if (!card) {
+        for (var a = pe.el.parentElement, depth = 0; a && a !== document.body && depth < 10; a = a.parentElement, depth++) {
+          if (sellingPricesIn(a) > 1) break;
+          card = a;
+        }
       }
     }
     if (!card || seen.indexOf(card) >= 0) continue;
@@ -169,6 +201,82 @@
     seen.push(card);
     cards.push({ card: card, price: pe });
   }
+
+  // 2b. Learn how this site marks its cards, for the next read: a selector built only from
+  // markers that last (test ids, roles, data attributes, readable class names; never the
+  // hashed class names sites regenerate on every release) that finds the same cards from
+  // their prices. The app keeps it only if this read passes its checks.
+  var MIN_TO_LEARN = 4;
+  var LEARN_SHARE = 0.8;
+  var STABLE_ATTRS = /^(data-testid|data-test|data-component-type|role|itemtype|itemprop)$/;
+  function hashedClass(c) {
+    if (/^sc-/.test(c) || /^css-/.test(c)) return true;
+    return c.split(/[-_]+/).some(function (s) {
+      return /\d/.test(s) && /[a-z]/i.test(s) && s.length >= 5 || /^(?=.*[A-Z])(?=.*[a-z])[A-Za-z]{5,7}$/.test(s);
+    });
+  }
+  function markers(e) {
+    var out = [];
+    for (var i = 0; i < e.attributes.length && out.length < 6; i++) {
+      var at = e.attributes[i], n = at.name, v = at.value || "";
+      if (STABLE_ATTRS.test(n)) {
+        if (v && v.length <= 40 && !/\d{3,}/.test(v)) out.push("[" + n + '="' + v.replace(/["\\]/g, "\\$&") + '"]');
+      } else if (/^data-[a-z-]{2,24}$/.test(n) && !/^data-(v-|reactid|reactroot|index|idx|position|pos)/.test(n)) {
+        out.push("[" + n + "]");
+      }
+    }
+    var cls = typeof e.className === "string" ? e.className.trim().split(/\s+/) : [];
+    for (var j = 0; j < cls.length && out.length < 8; j++) {
+      var c = cls[j];
+      if (/^[a-z][a-z0-9]*(?:(?:-{1,2}|_{1,2})[a-z0-9]+)+$/i.test(c) && !hashedClass(c)) out.push("." + CSS.escape(c));
+    }
+    return out;
+  }
+  // An element inside a card that holds nearly all of it (Blinkit marks the box one level in).
+  function wholeCard(el, card) {
+    return el === card || el.contains(card) ||
+      card.contains(el) && (el.textContent || "").length >= 0.8 * (card.textContent || "").length;
+  }
+  function learnCard() {
+    if (marked || cards.length < MIN_TO_LEARN || !window.CSS || !CSS.escape) return null;
+    var candidates = [];
+    for (var ci = 0; ci < cards.length && ci < 5; ci++) {
+      var cardEl = cards[ci].card;
+      var top = cardEl.parentElement && cardEl.parentElement.parentElement;
+      for (var e = cards[ci].price.el; e && e !== document.body && e !== top; e = e.parentElement) {
+        if (!wholeCard(e, cardEl)) continue;
+        var tag = e.tagName.toLowerCase();
+        var m = markers(e);
+        for (var x = 0; x < m.length; x++) {
+          candidates.push(tag + m[x]);
+          for (var y = x + 1; y < m.length && y < 4; y++) candidates.push(tag + m[x] + m[y]);
+        }
+      }
+    }
+    var best = null, bestScore = -1;
+    var tried = {};
+    for (var k = 0; k < candidates.length && k < 60; k++) {
+      var sel = candidates[k];
+      if (tried[sel]) continue;
+      tried[sel] = true;
+      var good = 0;
+      try {
+        for (var q2 = 0; q2 < cards.length; q2++) {
+          var hit = cards[q2].price.el.closest(sel);
+          if (hit && hit !== document.body && wholeCard(hit, cards[q2].card) && sellingPricesIn(hit) === 1) good++;
+        }
+      } catch (err) { continue; }
+      var share = good / cards.length;
+      if (share < LEARN_SHARE) continue;
+      // Most cards found first, then markers meant for it (test ids), then any attribute over
+      // styling classes ("tw-px-3" is padding, and changes with the look), then the shorter.
+      var score = share * 100 + (/\[(data-testid|data-test|data-component-type|itemtype)=/.test(sel) ? 5 : 0) +
+        (/\[/.test(sel) ? 3 : 0) - (/\.tw-/.test(sel) ? 2 : 0) - sel.length / 100;
+      if (score > bestScore) { best = { card: sel, share: Math.round(share * 100) / 100 }; bestScore = score; }
+    }
+    return best;
+  }
+  var learned = learnCard();
 
   // 3. Read the fields of each card.
   function nameLike(line) {
@@ -378,6 +486,20 @@
     }
     return parts.join(" < ");
   }
+  // How much text the page holds at all: next to nothing means it didn't draw. Script and style
+  // text doesn't count (Zepto carries hundreds of kilobytes of page data in script tags), and
+  // innerText won't do either: a pane off screen draws little, so it reports next to nothing.
+  function pageTextLength() {
+    if (!document.body) return 0;
+    var n = 0, w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    while (w.nextNode() && n < 100000) {
+      var parent = w.currentNode.parentElement;
+      if (parent && /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(parent.tagName)) continue;
+      n += w.currentNode.textContent.trim().length;
+    }
+    return n;
+  }
+
   var probe = [];
   for (var pi = 0; pi < priceEls.length && probe.length < 3; pi++) {
     if (!priceEls[pi].struck) probe.push(shape(priceEls[pi].el));
@@ -388,10 +510,11 @@
     title: document.title,
     products: products,
     scannedPrices: priceEls.length,
-    // How much the page shows at all: next to nothing means it didn't draw. Visible text only:
-    // some sites (Zepto) carry hundreds of kilobytes of page data in script tags.
-    textLength: document.body ? (document.body.innerText || "").replace(/\s+/g, " ").length : 0,
+    textLength: pageTextLength(),
     probe: probe,
+    // The card selector learned from this read, and how many cards came from the one given.
+    learned: learned,
+    viaHint: viaHint,
     needsLogin: needsLogin,
     needsLocation: needsLocation,
     // Product cards marked with an id. Flipkart's desktop results mark every card (data-id);

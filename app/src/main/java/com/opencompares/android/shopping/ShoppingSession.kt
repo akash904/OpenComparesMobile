@@ -234,7 +234,9 @@ class ShoppingSession(
     /** Where chats are kept on the phone, to open again after the app was closed; null keeps none. */
     private val chatStore: ChatStore? = null,
     /** Where how reading each site has gone is kept on the phone; null keeps it in memory. */
-    private val healthFile: java.io.File? = null
+    private val healthFile: java.io.File? = null,
+    /** Where what the app learned about each site's pages is kept; null keeps it in memory. */
+    private val hintsFile: java.io.File? = null
 ) {
     /** The charges each site showed on bills read lately, to tell what an order would cost there before filling. */
     private val fees: FeeBook = runCatching { feeFile?.takeIf { it.exists() }?.readText()?.let { FeeBook.parse(JSONArray(it)) } }
@@ -3297,9 +3299,19 @@ class ShoppingSession(
     private fun noteSearch(site: String, query: String, page: PageOffers?) {
         if (page != null && (page.needsLogin || page.needsLocation)) return
         val issue = if (page == null) ReadIssue("not_loaded", "didn't load its search page") else ReadChecks.search(page)
-        noteRead(ReadOutcome(site, ReadKind.Search, System.currentTimeMillis(), issue, page?.let { SiteHealth.searchDetail(query, it) } ?: "query \"$query\""))
+        val hint = hints.cardFor(site)
+        val detail = page?.let { SiteHealth.searchDetail(query, it) + (hint?.let { h -> "\n    hint: $h, ${page.viaHint} cards through it" } ?: "") }
+        noteRead(ReadOutcome(site, ReadKind.Search, System.currentTimeMillis(), issue, detail ?: "query \"$query\""))
         if (issue != null) Log.w(TAG, "$site search '$query': ${issue.code}")
+        // Learns the site's card markers from a read that held together, or drops a hint that misled.
+        page?.let { hints.afterRead(site, it, issue) }?.let { change ->
+            Log.i(TAG, "$site card hint: $change")
+            hintsFile?.let { keepFile(it, hints.toJson()) }
+        }
     }
+
+    /** What the app has learned about each site's pages, tried first when reading them. */
+    private val hints = SiteHints(runCatching { hintsFile?.takeIf { it.exists() }?.readText() }.getOrNull())
 
     private fun noteRead(outcome: ReadOutcome) {
         health.note(outcome)
@@ -3345,7 +3357,7 @@ class ShoppingSession(
             var last: PageOffers? = null
             for (read in 0 until MAX_READS) {
                 delay(READ_INTERVAL_MS)
-                val now = (reader.read(key, driver.view(key)) as? PaneReadResult.Read)?.page
+                val now = (reader.read(key, driver.view(key), hints.cardFor(key)) as? PaneReadResult.Read)?.page
                 val previous = last
                 last = now
                 if (now != null && previous != null && settled(previous, now)) {
@@ -3395,7 +3407,7 @@ class ShoppingSession(
                 swipeUp(view)
                 delay(SWIPE_SETTLE_MS)
             }
-            val raw = (reader.read(key, driver.view(key)) as? PaneReadResult.Read)?.page ?: break
+            val raw = (reader.read(key, driver.view(key), hints.cardFor(key)) as? PaneReadResult.Read)?.page ?: break
             found = mergedPages(found, withoutOtherStore(raw))
             if (found.offers.count { it.link != null } >= FEW_OFFERS) break
             val names = raw.offers.map { it.name }
