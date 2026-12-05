@@ -14,6 +14,10 @@
   // tried before growing a card from each price; null when nothing is learned yet.
   var HINT = /*OC_HINT*/null;
   var viaHint = 0;
+  // Null for the usual read. "outline": the results' text lines, numbered, for ChatGPT to say
+  // which are which when the usual read fails. {labels: [...]}: ChatGPT's answer, each product's
+  // line numbers ({name, price, mrp, size}), read into products as usual.
+  var MODE = /*OC_MODE*/null;
   var MAX_PRODUCTS = 40;
   var PRICE_RE = /^(?:₹|rs\.?|inr)\s?\d[\d,]*(?:\.\d{1,2})?$/i;
   // "Rs" and "INR" only as words: "Years 2-3" is no price.
@@ -119,6 +123,56 @@
     priceEls.push({ el: el, text: t, value: amount(t), struck: isStruck(el) });
   }
 
+  if (MODE === "outline") return outline();
+
+  /*
+   * The results' text, line by line, for ChatGPT: only the part of the page that holds most of
+   * its prices (so no header, address bar or menus), and no line that looks like an address or
+   * an account. Struck-through prices are marked ~~like this~~. The lines' elements are kept in
+   * the page for a labels read to find them again.
+   */
+  function outline() {
+    var sell = priceEls.filter(function (p) { return !p.struck; });
+    if (!sell.length) return JSON.stringify({ lines: [] });
+    function pricesIn(el) {
+      var n = 0;
+      for (var i = 0; i < sell.length; i++) if (el.contains(sell[i].el)) n++;
+      return n;
+    }
+    var area = document.body;
+    for (var depth = 0; depth < 40; depth++) {
+      var next = null;
+      for (var c = area.firstElementChild; c; c = c.nextElementSibling) {
+        if (pricesIn(c) >= 0.7 * sell.length) { next = c; break; }
+      }
+      if (!next) break;
+      area = next;
+    }
+    var PRIVATE_RE = /\b\d{6}\b|\b(?:deliver(?:y|ing)? (?:to|at)|address|pincode|log ?in|sign ?in|account|my orders|wallet)\b|^hi,/i;
+    var els = [], lines = [], chars = 0;
+    var walker = document.createTreeWalker(area, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode() && lines.length < 320 && chars < 14000) {
+      var el = walker.currentNode.parentElement;
+      if (!el || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(el.tagName)) continue;
+      // A price split into "₹" and "33" is one line, its whole element.
+      for (var k = 0; k < priceEls.length; k++) {
+        if (priceEls[k].el !== el && priceEls[k].el.contains(el)) { el = priceEls[k].el; break; }
+      }
+      if (els.indexOf(el) >= 0 || !visible(el)) continue;
+      var line = (el.textContent || "").replace(/\s+/g, " ").trim();
+      if (!line || PRIVATE_RE.test(line)) continue;
+      if (line.length > 160) line = line.slice(0, 160) + "…";
+      var pe = null;
+      for (var m = 0; m < priceEls.length; m++) if (priceEls[m].el === el) { pe = priceEls[m]; break; }
+      if (pe && pe.struck) line = "~~" + line + "~~";
+      els.push(el);
+      lines.push(line);
+      chars += line.length;
+    }
+    window.__ocOutline = els;
+    return JSON.stringify({ lines: lines });
+  }
+
   // Selling prices (not struck through) inside an element.
   function sellingPricesIn(container) {
     var n = 0;
@@ -161,13 +215,62 @@
     return inCard[0].pe;
   }
 
+  /*
+   * Cards from ChatGPT's labels: each product's name and price lines (from the outline), and
+   * the element that holds them both, grown while it takes in no other product's price, so it
+   * has the photo and the add button too.
+   */
+  function labelledCards() {
+    var els = window.__ocOutline || [];
+    var labelled = [];
+    for (var i = 0; i < MODE.labels.length; i++) {
+      var lab = MODE.labels[i];
+      var nameEl = els[lab.name], priceEl = els[lab.price];
+      if (!nameEl || !priceEl || !document.body.contains(nameEl) || !document.body.contains(priceEl)) continue;
+      labelled.push({ lab: lab, nameEl: nameEl, priceEl: priceEl });
+    }
+    function holdsOther(el, own) {
+      for (var j = 0; j < labelled.length; j++) {
+        if (labelled[j] !== own && (el.contains(labelled[j].priceEl) || el.contains(labelled[j].nameEl))) return true;
+      }
+      return false;
+    }
+    for (var q = 0; q < labelled.length; q++) {
+      var l = labelled[q];
+      var card = l.nameEl;
+      while (card && !card.contains(l.priceEl)) card = card.parentElement;
+      if (!card || card === document.body || holdsOther(card, l)) continue;
+      // Grown while it takes in no other product: none labelled, and no price it hasn't got
+      // (products ChatGPT wasn't shown, past the outline's end, have prices too).
+      while (card.parentElement && card.parentElement !== document.body && !holdsOther(card.parentElement, l) &&
+        sellingPricesIn(card.parentElement) === sellingPricesIn(card)) card = card.parentElement;
+      if (seen.indexOf(card) >= 0) continue;
+      var found = null;
+      for (var k = 0; k < priceEls.length; k++) {
+        if (priceEls[k].el === l.priceEl || l.priceEl.contains(priceEls[k].el)) { found = priceEls[k]; break; }
+      }
+      var pt = (l.priceEl.textContent || "").replace(/\s+/g, " ").trim();
+      if (!found) found = { el: l.priceEl, text: pt, value: amount(pt), struck: false };
+      var mrpEl = lab_(l.lab.mrp), sizeEl = lab_(l.lab.size);
+      seen.push(card);
+      cards.push({
+        card: card, price: found,
+        name: (l.nameEl.textContent || "").replace(/\s+/g, " ").trim(),
+        mrp: mrpEl ? (mrpEl.textContent || "").replace(/\s+/g, " ").trim() : null,
+        size: sizeEl ? (sizeEl.textContent || "").replace(/\s+/g, " ").trim() : null
+      });
+    }
+    function lab_(n) { return typeof n === "number" && els[n] && document.body.contains(els[n]) ? els[n] : null; }
+  }
+
   // 2. Grow each selling price into the largest ancestor that still holds just one product.
   var cards = [];
   var seen = [];
-  for (var p = 0; p < priceEls.length; p++) {
+  if (MODE && MODE.labels) labelledCards();
+  for (var p = 0; !(MODE && MODE.labels) && p < priceEls.length; p++) {
     var pe = priceEls[p];
     if (pe.struck) continue;
-    var card = null;
+    var card = null, fromHint = false;
     if (marked) {
       card = pe.el.closest(MARKED_CARD);
       if (!card) continue;
@@ -184,7 +287,7 @@
           // A card showing a smaller second price too (a unit price): its selling price is the
           // biggest. Prices of one size are two products in one box: the hint doesn't fit.
           var main = n === 1 ? pe : n <= 3 ? mainPrice(h) : null;
-          if (main) { pe = main; card = h; viaHint++; }
+          if (main) { pe = main; card = h; fromHint = true; }
         }
       }
       if (!card) {
@@ -199,7 +302,7 @@
     var raw = text(card);
     if (raw.replace(PRICE_IN_TEXT_RE, "").replace(/[^a-z]/gi, "").length < 4) continue;
     seen.push(card);
-    cards.push({ card: card, price: pe });
+    cards.push({ card: card, price: pe, fromHint: fromHint });
   }
 
   // 2b. Learn how this site marks its cards, for the next read: a selector built only from
@@ -237,6 +340,15 @@
     return el === card || el.contains(card) ||
       card.contains(el) && (el.textContent || "").length >= 0.8 * (card.textContent || "").length;
   }
+  // A card whose selling price is [price]: its only one, or clearly the biggest of a few.
+  function holdsOnePrice(el, price) {
+    var n = sellingPricesIn(el);
+    if (n === 1) return true;
+    var main = n <= 3 ? mainPrice(el) : null;
+    return !!main && main.el === price.el;
+  }
+  // How learning went, for reports: selectors tried, and the best share of cards one found.
+  var learnInfo = { tried: 0, bestShare: 0, bestTried: null };
   function learnCard() {
     if (marked || cards.length < MIN_TO_LEARN || !window.CSS || !CSS.escape) return null;
     var candidates = [];
@@ -263,10 +375,12 @@
       try {
         for (var q2 = 0; q2 < cards.length; q2++) {
           var hit = cards[q2].price.el.closest(sel);
-          if (hit && hit !== document.body && wholeCard(hit, cards[q2].card) && sellingPricesIn(hit) === 1) good++;
+          if (hit && hit !== document.body && wholeCard(hit, cards[q2].card) && holdsOnePrice(hit, cards[q2].price)) good++;
         }
       } catch (err) { continue; }
       var share = good / cards.length;
+      learnInfo.tried++;
+      if (share > learnInfo.bestShare) { learnInfo.bestShare = Math.round(share * 100) / 100; learnInfo.bestTried = sel; }
       if (share < LEARN_SHARE) continue;
       // Most cards found first, then markers meant for it (test ids), then any attribute over
       // styling classes ("tw-px-3" is padding, and changes with the look), then the shorter.
@@ -395,15 +509,16 @@
     if (!(cards[q].price.value > 0)) continue;
     var body = text(cd);
     var lines = body.split(/\n+/);
-    var name = fullName(cd, pickName(cd, lines));
+    // A labelled card says its own name, list price and size.
+    var name = cards[q].name || fullName(cd, pickName(cd, lines));
     if (!name) {
       var img = cd.querySelector("img[alt]");
       if (img && img.alt && img.alt.length > 3) name = img.alt.trim();
     }
     if (!name || NOT_A_PRODUCT_RE.test(name)) continue;
 
-    var mrp = null;
-    for (var r = 0; r < priceEls.length; r++) {
+    var mrp = cards[q].mrp || null;
+    for (var r = 0; !mrp && r < priceEls.length; r++) {
       var o = priceEls[r];
       if (o.struck && cd.contains(o.el) && o.value > cards[q].price.value) { mrp = o.text; break; }
     }
@@ -431,7 +546,7 @@
       if (area > imageArea) { image = src; imageArea = area; }
     }
 
-    var qty = pickQuantity(lines, name);
+    var qty = cards[q].size || pickQuantity(lines, name);
     // The card's other words, for choosing between products: rating and reviews, badges,
     // pack details. Not the name, prices or buttons.
     var infoParts = [];
@@ -448,6 +563,7 @@
     var eta = body.match(ETA_RE);
     var rect = cd.getBoundingClientRect ? cd.getBoundingClientRect() : { top: 0 };
 
+    if (cards[q].fromHint) viaHint++;
     products.push({
       name: name.slice(0, 400),
       priceText: cards[q].price.text,
@@ -514,6 +630,7 @@
     probe: probe,
     // The card selector learned from this read, and how many cards came from the one given.
     learned: learned,
+    learnInfo: learnInfo,
     viaHint: viaHint,
     needsLogin: needsLogin,
     needsLocation: needsLocation,

@@ -29,6 +29,15 @@ class SiteHints(json: String? = null) {
 
     fun cardFor(site: String): String? = bySite[site]?.card
 
+    /** Keeps [card] for [site], as learned from ChatGPT's reading of a page and proven by a usual read. */
+    fun learn(site: String, card: String, now: Long = System.currentTimeMillis()) {
+        bySite[site] = Hint(card, now)
+    }
+
+    fun forget(site: String) {
+        bySite.remove(site)
+    }
+
     /**
      * Learns from a search page of [site] that was read, [issue] being what its checks found.
      * Returns what changed, in words for the log, or null if nothing did.

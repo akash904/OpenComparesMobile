@@ -495,6 +495,10 @@ class ShoppingSession(
                     add { ChatEntry.FromAssistant(it, report) }
                     return@launch
                 }
+                if (debugLog && text.startsWith(RESCUE_TEST)) {
+                    rescueTest(driver, text.removePrefix(RESCUE_TEST).trim())
+                    return@launch
+                }
                 if (debugLog && text == READ_CARTS_TEST) {
                     // Reads every site's cart, changing nothing, to check the line reading by hand.
                     driver.showAllPanes()
@@ -3287,7 +3291,92 @@ class ShoppingSession(
             searchOnce(driver, key, query) ?: first
         }
         noteSearch(key, query, page)
+        val issue = page?.let(ReadChecks::search)
+        if (page != null && issue != null) rescueSearch(driver, key, query, issue)?.let { return it }
         return page
+    }
+
+    /** When each site's page was last given to ChatGPT to read, by site key. */
+    private val lastRescue = HashMap<String, Long>()
+
+    /**
+     * A search page the usual read couldn't make out ([issue]) is read with ChatGPT's help: it is
+     * shown the results' text lines (no address or account lines) and says which lines are each
+     * product; the app reads the products from those lines and checks them like any read. From
+     * where those products sit, it learns how the site marks its cards now, and keeps that only
+     * if a usual read through it finds the same products. Returns the products read, or null.
+     * At most once per site every [PageRescue.EVERY_MS], unless [force]d.
+     */
+    private suspend fun rescueSearch(driver: PaneDriver, site: String, query: String, issue: ReadIssue, force: Boolean = false): PageOffers? {
+        val now = System.currentTimeMillis()
+        if (!force && (issue.code !in PageRescue.RESCUABLE || now - (lastRescue[site] ?: 0L) < PageRescue.EVERY_MS)) return null
+        lastRescue[site] = now
+        val name = driver.siteName(site)
+        val view = driver.view(site)
+        siteActivity[site] = SiteActivity("Reading with ChatGPT's help", SiteActivity.State.Working)
+        val lines = reader.outline(view)?.takeIf { it.size >= MIN_OUTLINE_LINES } ?: return null
+        val labels = try {
+            PageRescue.parse(chatGpt.ask(PageRescue.INSTRUCTIONS.trimIndent(), PageRescue.input(name, query, lines)), lines.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "$site rescue: ${e.message}")
+            return null
+        }
+        fun failed(why: String): PageOffers? {
+            Log.w(TAG, "$site rescue: $why")
+            noteRead(ReadOutcome(site, ReadKind.Search, now, issue, "query \"$query\" · ChatGPT couldn't help: $why"))
+            return null
+        }
+        if (labels.length() == 0) return failed("no products named in ${lines.size} lines")
+        val read = (reader.readLabelled(site, view, labels) as? PaneReadResult.Read)?.page?.let(::withoutOtherStore)
+            ?: return failed("its products couldn't be read from the page")
+        ReadChecks.search(read)?.let { return failed("what it named didn't hold together: ${it.code}") }
+        if (read.offers.isEmpty()) return failed("none of what it named was a product")
+        // How the site marks its cards now: kept only if a usual read through it finds the same products.
+        val rule = read.learnedCard?.let { card ->
+            val proof = (reader.read(site, view, card) as? PaneReadResult.Read)?.page
+            if (proof != null && ReadChecks.search(proof) == null && proof.viaHint * 10 >= read.offers.size * 8) {
+                hints.learn(site, card)
+                hintsFile?.let { keepFile(it, hints.toJson()) }
+                "learned $card"
+            } else "found $card, but a usual read through it didn't hold up"
+        } ?: "no lasting card markers to learn"
+        Log.i(TAG, "$site rescue: ${read.offers.size} products; $rule")
+        noteRead(ReadOutcome(site, ReadKind.Search, now, ReadIssue("rescued", "couldn't be read the usual way, and ChatGPT read it"),
+            "query \"$query\" · ChatGPT read ${read.offers.size} products from ${lines.size} lines · $rule"))
+        siteActivity[site] = SiteActivity("Read with ChatGPT's help", SiteActivity.State.Done)
+        return read
+    }
+
+    /**
+     * Debug builds: breaks [site]'s search page as a redesign might (a smaller second price on each
+     * card) and forgets its learned cards, then reads it as usual and with ChatGPT's help, and says
+     * how each went. Search the site first so its pane shows results.
+     */
+    private suspend fun rescueTest(driver: PaneDriver, site: String) {
+        driver.showAllPanes()
+        val view = driver.view(site) ?: run {
+            add { ChatEntry.FromAssistant(it, "No pane for \"$site\".", isError = true) }
+            return
+        }
+        work = ShoppingWork.Acting("Breaking ${driver.siteName(site)}'s page and reading it…")
+        hints.forget(site)
+        val broke = runPageScript(view, BREAK_PAGE_JS)
+        val usual = (reader.read(site, view) as? PaneReadResult.Read)?.page
+        val issue = usual?.let(ReadChecks::search)
+        val report = StringBuilder("Broke the page: $broke.\nUsual read: ${usual?.offers?.size ?: "none"} products, ${issue?.code ?: "no issue"}.\n")
+        val rescued = rescueSearch(driver, site, "rescue test", issue ?: ReadIssue("forced", "forced"), force = true)
+        if (rescued == null) {
+            report.append("ChatGPT's reading failed; see the sites card.")
+        } else {
+            report.append("ChatGPT's reading: ${rescued.offers.size} products, e.g.\n")
+            rescued.offers.take(4).forEach { report.append("• ${shortName(it.name)} · ${formatRupees(it.price)} · ${it.quantityText ?: "?"}\n") }
+            report.append("Card hint now: ${hints.cardFor(site) ?: "none"}.")
+            val again = (reader.read(site, view, hints.cardFor(site)) as? PaneReadResult.Read)?.page
+            report.append("\nA usual read now: ${again?.offers?.size ?: "none"} products, ${again?.viaHint ?: 0} through the hint.")
+        }
+        add { ChatEntry.FromAssistant(it, report.toString()) }
     }
 
     // How reading each site goes
@@ -3556,6 +3645,47 @@ class ShoppingSession(
         private const val IMAGE_TEST = "/imagetest"
         private const val EVAL_TEST = "/evaltest"
         private const val READ_CARTS_TEST = "/readcarts"
+        /** "/rescuetest zepto": see [rescueTest]. */
+        private const val RESCUE_TEST = "/rescuetest"
+        /** An outline this short has too little for ChatGPT to read products from. */
+        private const val MIN_OUTLINE_LINES = 8
+        /**
+         * Debug: a redesign that shows a unit price, in smaller type, under each selling price.
+         * The usual read then sees two prices a card and reads none; reload the page to undo.
+         */
+        private const val BREAK_PAGE_JS = """(function () {
+  var n = 0;
+  var all = document.body.getElementsByTagName("*"), prices = [];
+  for (var i = 0; i < all.length; i++) {
+    var e = all[i], t = (e.textContent || "").trim();
+    if (e.firstElementChild || !/^₹\s?\d[\d,]*(\.\d+)?$/.test(t) || e.closest("del, s, strike")) continue;
+    var struck = false;
+    for (var a = e, d = 0; a && d < 3; a = a.parentElement, d++) {
+      if (/line-through/.test(getComputedStyle(a).textDecorationLine || "")) struck = true;
+    }
+    // Savings ("₹4 OFF") and list prices stay as they are: only selling prices get a unit price.
+    var next = e.nextElementSibling ? e.nextElementSibling.textContent : "";
+    if (struck || /^\s*off/i.test(next) || /off/i.test(e.parentElement.textContent || "")) continue;
+    if (e.getBoundingClientRect().width === 0) continue;
+    prices.push(e);
+  }
+  prices.forEach(function (e) {
+    var v = parseFloat(e.textContent.replace(/[^\d.]/g, ""));
+    var size = parseFloat(getComputedStyle(e).fontSize) || 14;
+    var box = document.createElement("div");
+    var unit = document.createElement("span");
+    unit.textContent = "₹" + (v / 10).toFixed(1);
+    unit.style.fontSize = Math.round(size * 0.6) + "px";
+    var per = document.createElement("span");
+    per.textContent = "/100 g";
+    per.style.fontSize = Math.round(size * 0.6) + "px";
+    box.appendChild(unit);
+    box.appendChild(per);
+    e.parentElement.insertBefore(box, e.nextSibling);
+    n++;
+  });
+  return "added a unit price under " + n + " prices";
+})()"""
         /** Reads of a cart page's lines, looking for two that agree. */
         private const val CONTENT_READS = 8
         const val NOW_ONLY_PROBLEM = "Only Amazon Now delivers it here, into its own cart, so it wasn't added. Turn on the Amazon Now site to compare it there."

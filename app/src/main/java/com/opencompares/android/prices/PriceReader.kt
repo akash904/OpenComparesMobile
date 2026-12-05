@@ -56,6 +56,30 @@ class PriceReader(context: Context) {
         return readOne(key, view, if (cardHint == null) js else js.replace(HINT_SLOT, JSONObject().put("card", cardHint).toString()))
     }
 
+    /**
+     * The page's results as numbered text lines, for ChatGPT to say which are which when the
+     * usual read fails: only the part holding most of its prices, with no address or account
+     * lines. Null if the page couldn't be read.
+     */
+    suspend fun outline(view: WebView?): List<String>? {
+        view ?: return null
+        val js = withContext(Dispatchers.IO) { script }.replace(MODE_SLOT, "\"outline\"")
+        val raw = withTimeoutOrNull(READ_TIMEOUT_MS) { evaluate(view, js) } ?: return null
+        return runCatching {
+            val lines = JSONObject(JSONTokener(raw).nextValue() as String).getJSONArray("lines")
+            (0 until lines.length()).map { lines.getString(it) }
+        }.getOrNull()
+    }
+
+    /**
+     * Reads the page's products from ChatGPT's [labels] for its [outline] lines: each product's
+     * name, price, list price and size line numbers. Run straight after [outline].
+     */
+    suspend fun readLabelled(key: String, view: WebView?, labels: org.json.JSONArray): PaneReadResult {
+        val js = withContext(Dispatchers.IO) { script }.replace(MODE_SLOT, JSONObject().put("labels", labels).toString())
+        return readOne(key, view, js)
+    }
+
     private suspend fun readOne(key: String, view: WebView?, js: String): PaneReadResult {
         if (view == null) return PaneReadResult.NotLoaded(key)
         val raw = withTimeoutOrNull(READ_TIMEOUT_MS) { evaluate(view, js) }
@@ -91,6 +115,8 @@ class PriceReader(context: Context) {
         const val SCRIPT_ASSET = "price_extractor.js"
         /** Where the script takes a card hint; left as it is, the hint is null. */
         const val HINT_SLOT = "/*OC_HINT*/null"
+        /** Where the script takes what to do: left as it is, the usual read. */
+        const val MODE_SLOT = "/*OC_MODE*/null"
         const val READ_TIMEOUT_MS = 8_000L
         const val TAG = "OCPrices"
     }
