@@ -344,6 +344,18 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
         shopping.send(text, paneDriver(store), if (autoMode) AutoRun(autoEmptyFirst) else null)
     }
 
+    /**
+     * A product shared from a shopping app: the assistant reads it on its site and finds it on
+     * the others. False when nothing in [text] is a product or a link.
+     */
+    fun compareShared(store: PaneWebViewStore, text: String?, subject: String?): Boolean {
+        val shared = com.opencompares.android.shopping.SharedProduct.parse(text, subject) ?: return false
+        fullScreenPane = null
+        val name = shared.site?.let { key -> providers.firstOrNull { it.key == key }?.displayName }
+        shopping.sendShared(shared, name, paneDriver(store), if (autoMode) AutoRun(autoEmptyFirst) else null)
+        return true
+    }
+
     /** Searches every visible pane for each item on the shopping list. */
     fun findBestPrices(store: PaneWebViewStore) {
         // Every pane must be on screen (under the chat) to load and render its results.

@@ -202,6 +202,11 @@ object ShoppingAgent {
           free-delivery top-up ("₹40 more on Amazon Now and ₹50 comes back"), never adding items they didn't ask for.
         - Items the shopper put in a cart themselves (added_by_shopper) are theirs: never take them out or empty that
           cart unless the shopper asked. apply_plan already keeps them and won't add the same item twice.
+        - A message saying the shopper shared a product from a site's app is one product to compare: its page
+          there (title, size, price) says exactly which. Add it to the list with that brand, variant and size,
+          as one pack unless they said more, and keep what was on the list. Search for it on every site that is
+          on, the one it came from too, and say where the same product costs least, naming its price on the site
+          it came from. A different size or brand is not the same product: say so rather than pass it off.
         - When the shopper asks to compare a cart they filled on a site ("compare my Zepto cart"), call update_list
           with from_cart set to that site. Search every other site that is on for each item (the same product and
           pack, else the closest equal one), then show_results with each cart_listing_id as that site's pick, and

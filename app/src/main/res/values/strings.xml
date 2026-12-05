@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">Open Compares</string>
+    <!-- The app's name in a shopping app's Share sheet. -->
+    <string name="share_label">Compare prices</string>
 </resources>

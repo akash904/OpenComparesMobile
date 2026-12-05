@@ -1,5 +1,6 @@
 package com.opencompares.android
 
+import android.content.Intent
 import android.graphics.PointF
 import android.os.Bundle
 import android.view.MotionEvent
@@ -40,7 +41,16 @@ class MainActivity : ComponentActivity() {
                 return true
             }
         })
+        // A product shared from a shopping app; a restored activity already took its share.
+        if (savedInstanceState == null) ShareInbox.offer(intent)
         setContent { App(globalScaleState, globalTranslateXState, globalTranslateYState) }
+    }
+
+    // Shared while the app was open: the same activity (singleTask) gets it.
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        ShareInbox.offer(intent)
     }
 
     // Two-finger pinch and pan zoom the whole app; one-finger touches pass through untouched.

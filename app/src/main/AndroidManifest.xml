@@ -26,11 +26,20 @@
             android:theme="@style/Theme.OpenCompares"
             android:hardwareAccelerated="true"
             android:windowSoftInputMode="adjustResize"
+            android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Share a product from Blinkit, Zepto, Amazon or another shopping app: the chat
+                 finds it on the other sites. singleTask, so a share reaches the open app and
+                 its signed-in site panes instead of starting a second copy. -->
+            <intent-filter android:label="@string/share_label">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
 

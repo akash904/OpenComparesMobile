@@ -112,6 +112,8 @@ import com.opencompares.android.chatgpt.ChatGptViewModel
 import com.opencompares.android.data.AppSettings
 import com.opencompares.android.shopping.ShoppingRunService
 import com.opencompares.android.shopping.ShoppingWork
+import com.opencompares.android.ShareInbox
+import android.widget.Toast
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -374,6 +376,19 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
         viewModel.exitFullscreen()
         showChat = true
         viewModel.sendShopping(store, "Compare my ${provider.displayName} cart with the other sites")
+    }
+
+    // A product shared from a shopping app: once the app is set up and the assistant is free,
+    // back to the chat, which finds it on the other sites. A share during a run waits for it.
+    val shared by ShareInbox.pending.collectAsStateWithLifecycle()
+    LaunchedEffect(shared, settings != null, running) {
+        if (shared == null || settings == null || running) return@LaunchedEffect
+        val share = ShareInbox.take() ?: return@LaunchedEffect
+        viewModel.exitFullscreen()
+        showChat = true
+        if (!viewModel.compareShared(store, share.text, share.subject)) {
+            Toast.makeText(context, "No product or link in what was shared", Toast.LENGTH_SHORT).show()
+        }
     }
 
     val chatGptViewModel: ChatGptViewModel = viewModel()

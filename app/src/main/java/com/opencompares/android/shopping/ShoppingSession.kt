@@ -495,6 +495,7 @@ class ShoppingSession(
     fun send(message: String, driver: PaneDriver, auto: AutoRun? = null) {
         val text = message.trim()
         if (text.isEmpty() || work != ShoppingWork.Idle) return
+        lastAskedAt = System.currentTimeMillis()
         takenOff = emptyList()
         add { ChatEntry.FromUser(it, text) }
         work = ShoppingWork.Thinking
@@ -534,13 +535,7 @@ class ShoppingSession(
                     }
                     return@launch
                 }
-                if (agentMode) {
-                    runAgent(text, driver, auto)
-                    return@launch
-                }
-                val (changed, turn) = converse(text, driver)
-                val sitesChanged = useSites(driver, turn)
-                act(driver, turn, changed, sitesChanged, auto)
+                answer(text, driver, auto)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -548,6 +543,67 @@ class ShoppingSession(
             } finally {
                 work = ShoppingWork.Idle
             }
+        }
+    }
+
+    /** Has the assistant answer [text] and does what it asked for. */
+    private suspend fun answer(text: String, driver: PaneDriver, auto: AutoRun?) {
+        if (agentMode) {
+            runAgent(text, driver, auto)
+            return
+        }
+        val (changed, turn) = converse(text, driver)
+        val sitesChanged = useSites(driver, turn)
+        act(driver, turn, changed, sitesChanged, auto)
+    }
+
+    /**
+     * A product shared from a shopping app's Share button: reads its own page in that site's
+     * pane, when the site is on (its exact name, size and price there), then has the assistant
+     * find the same product on the other sites. The chat shows a short "Compare this" line.
+     */
+    fun sendShared(shared: SharedProduct, siteName: String?, driver: PaneDriver, auto: AutoRun? = null) {
+        if (work != ShoppingWork.Idle) return
+        // A share is its own question: it starts a new chat (the old one stays in Past chats),
+        // unless the shopper is in the middle of one, when it joins that list.
+        if (list.isNotEmpty() && System.currentTimeMillis() - lastAskedAt > SHARE_JOINS_MS) reset()
+        lastAskedAt = System.currentTimeMillis()
+        takenOff = emptyList()
+        val what = shared.name ?: "the product you shared"
+        add { ChatEntry.FromUser(it, "Compare this" + (siteName?.let { s -> " from $s" } ?: "") + ": " + shortName(what, 80)) }
+        work = ShoppingWork.Acting("Reading the product you shared…")
+        job = scope.launch {
+            try {
+                val site = shared.site?.takeIf { it in driver.siteKeys }
+                val page = if (site != null && shared.url != null) {
+                    driver.showAllPanes()
+                    readLinkPage(driver, site, shared.url, what)
+                } else null
+                work = ShoppingWork.Thinking
+                answer(sharedMessage(shared, siteName, site != null, page), driver, auto)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                fail(e)
+            } finally {
+                work = ShoppingWork.Idle
+            }
+        }
+    }
+
+    /** What the assistant is told about a shared product: the shared text, and its page as read. */
+    private fun sharedMessage(shared: SharedProduct, siteName: String?, siteOn: Boolean, page: ProductDetails?): String = buildString {
+        append("I shared this product")
+        siteName?.let { append(" from the $it app") }
+        append(". Find the same product (same brand, variant and size) on my other sites and tell me where it costs least.\n")
+        append("Shared text: \"").append(shared.text.replace("\n", " ")).append("\"\n")
+        when {
+            page != null -> {
+                append("Its page on $siteName: title \"").append(page.title).append("\"")
+                append("; the page opens with: \"").append(page.text.take(SHARED_PAGE_CHARS).replace("\n", " ")).append("\"\n")
+            }
+            siteName != null && !siteOn -> append("$siteName is not one of my sites that are on, so its page wasn't read.\n")
+            shared.url != null -> append("Its page couldn't be read.\n")
         }
     }
 
@@ -1390,11 +1446,14 @@ class ShoppingSession(
      * Opens [offer]'s product page in [site]'s pane and reads it, giving the page a few seconds
      * to draw. Each product is read once in a chat, by the agent or for the product view.
      */
-    private suspend fun readProductPage(driver: PaneDriver, site: String, offer: Offer): ProductDetails? {
-        val link = offer.link ?: return null
+    private suspend fun readProductPage(driver: PaneDriver, site: String, offer: Offer): ProductDetails? =
+        offer.link?.let { readLinkPage(driver, site, it, offer.name) }
+
+    /** Opens [link] in [site]'s pane and reads the product page there, once per link in a chat. */
+    private suspend fun readLinkPage(driver: PaneDriver, site: String, link: String, label: String): ProductDetails? {
         productPages[link]?.let { return it }
         val read = lockOf(site).withLock {
-            siteActivity[site] = SiteActivity("Reading ${shortName(offer.name, 30)}", SiteActivity.State.Working)
+            siteActivity[site] = SiteActivity("Reading ${shortName(label, 30)}", SiteActivity.State.Working)
             val loadsBefore = driver.loads(site)
             driver.navigate(site, link)
             withTimeoutOrNull(PAGE_LOAD_TIMEOUT_MS) { snapshotFlow { driver.loads(site) }.first { it > loadsBefore } }
@@ -1867,6 +1926,9 @@ class ShoppingSession(
     fun stop() {
         job?.cancel()
     }
+
+    /** When the shopper last asked something in this run of the app; 0 for a chat reopened from before. */
+    private var lastAskedAt = 0L
 
     /** True once the chat has more than the greeting, so there is something to reset. */
     val canReset: Boolean get() = entries.size > 1 || work != ShoppingWork.Idle
@@ -3771,6 +3833,10 @@ class ShoppingSession(
         private const val SETTLED_ENOUGH = 12
         /** The agent's product-page script, and how often it reads a page that is still drawing. */
         private const val DETAILS_SCRIPT = "product_details.js"
+        /** How much of a shared product's page the assistant reads: its price, size and offers come first. */
+        private const val SHARED_PAGE_CHARS = 600
+        /** A share within this long of the shopper's last message adds to that chat's list. */
+        private const val SHARE_JOINS_MS = 30 * 60_000L
         private const val DETAILS_READS = 6
         private const val MIN_DETAILS_TEXT = 300
         /** Earlier tool results kept in the agent's conversation are cut to this many characters. */
