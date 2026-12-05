@@ -128,7 +128,13 @@ data class PageOffers(
     /** The page wants a delivery address before it shows products. */
     val needsLocation: Boolean = false,
     /** Product cards marked with an id (data-id): Flipkart's desktop results have them. */
-    val idCards: Int = 0
+    val idCards: Int = 0,
+    /** Characters of text on the whole page; -1 if not known. Next to none means it didn't draw. */
+    val textLength: Int = -1,
+    /** How the page is built around its first prices (tags and classes, no text), for reports. */
+    val probe: List<String> = emptyList(),
+    /** Listings left out as the site's other store's (Flipkart Minutes). */
+    val otherStore: Int = 0
 )
 
 /** Reads a rupee amount from text like "₹1,299", "Rs. 45.50" or "INR 99". */
@@ -195,6 +201,8 @@ object OfferParser {
             needsLogin = json.optBoolean("needsLogin", false),
             needsLocation = json.optBoolean("needsLocation", false),
             idCards = json.optInt("idCards", 0),
+            textLength = json.optInt("textLength", -1),
+            probe = json.optJSONArray("probe")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotEmpty() } }.orEmpty(),
             readAtMillis = nowMillis
         )
     }

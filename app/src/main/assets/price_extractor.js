@@ -367,11 +367,31 @@
     (LOCATION_WALL_RE.test(head) || /hyperlocal-preview-page/.test(location.pathname));
   var needsLogin = products.length === 0 && !needsLocation && LOGIN_RE.test(head);
 
+  // For a report when a page can't be read: the tags and classes around the first few prices,
+  // never their text, so whoever fixes the reader can see how the page is built now.
+  function shape(el) {
+    var parts = [];
+    for (var e = el, d = 0; e && e !== document.body && d < 7; e = e.parentElement, d++) {
+      var cls = typeof e.className === "string" ? e.className.trim().split(/\s+/).slice(0, 2).map(function (c) { return c.slice(0, 24); }) : [];
+      var mark = e.getAttribute("data-testid") ? "[testid]" : (e.getAttribute("role") ? "[role=" + e.getAttribute("role") + "]" : "");
+      parts.push(e.tagName.toLowerCase() + (cls.length && cls[0] ? "." + cls.join(".") : "") + mark);
+    }
+    return parts.join(" < ");
+  }
+  var probe = [];
+  for (var pi = 0; pi < priceEls.length && probe.length < 3; pi++) {
+    if (!priceEls[pi].struck) probe.push(shape(priceEls[pi].el));
+  }
+
   return JSON.stringify({
     url: location.href,
     title: document.title,
     products: products,
     scannedPrices: priceEls.length,
+    // How much the page shows at all: next to nothing means it didn't draw. Visible text only:
+    // some sites (Zepto) carry hundreds of kilobytes of page data in script tags.
+    textLength: document.body ? (document.body.innerText || "").replace(/\s+/g, " ").length : 0,
+    probe: probe,
     needsLogin: needsLogin,
     needsLocation: needsLocation,
     // Product cards marked with an id. Flipkart's desktop results mark every card (data-id);

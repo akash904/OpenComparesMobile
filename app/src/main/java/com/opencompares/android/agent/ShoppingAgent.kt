@@ -316,13 +316,20 @@ object ShoppingAgent {
 
     fun listings(siteName: String, query: String, page: PageOffers?, site: String, book: ListingBook): String {
         val out = JSONObject().put("site", siteName).put("query", query)
+        val issue = page?.let(com.opencompares.android.shopping.ReadChecks::search)
         when {
             page == null -> out.put("status", "The page didn't load.")
             page.needsLogin -> out.put("status", "$siteName shows a login page instead of results. The shopper needs to log in there.")
             page.needsLocation -> out.put("status", "$siteName wants a delivery address before it shows results.")
+            issue != null && page.offers.isEmpty() -> out.put(
+                "status",
+                "The app couldn't read this page: it ${issue.text}. $siteName may have changed its page. This is not a sign that " +
+                    "$siteName doesn't have it: tell the shopper $siteName couldn't be read, not that it has nothing."
+            )
             page.offers.isEmpty() -> out.put("status", "No products found.")
             else -> {
                 out.put("status", "ok")
+                if (issue != null) out.put("warning", "These listings may be misread: the page ${issue.text}. Check them before relying on them.")
                 out.put("format", "id | name | pack size | price | MRP | price per unit | info")
                 out.put("listings", JSONArray().apply {
                     page.offers.take(MAX_LISTINGS).forEach { o -> put(line(book.idFor(site, o, query), o)) }

@@ -564,7 +564,8 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                                 status = viewModel.siteStatus[p.key],
                                 warning = viewModel.siteWarning(p.key),
                                 loginSkipped = p.key in viewModel.skippedLogin,
-                                locationSkipped = p.key in viewModel.skippedLocation
+                                locationSkipped = p.key in viewModel.skippedLocation,
+                                readTrouble = viewModel.shopping.health.trouble(p.key)?.let(::troubleText)
                             )
                         },
                         deliveryText = viewModel.deliveryPlace?.label ?: viewModel.addressText,
@@ -582,7 +583,11 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                         onCheckAgain = { viewModel.refreshStatuses(store) },
                         onEmptyCarts = if (viewModel.shopping.work == ShoppingWork.Idle && viewModel.cartSites.isNotEmpty()) {
                             { emptyChoice = viewModel.cartSites.map { it.key } }
-                        } else null
+                        } else null,
+                        onReport = { key ->
+                            val name = viewModel.providers.firstOrNull { it.key == key }?.displayName ?: key
+                            shareReadReport(context, name, viewModel.shopping.health.report(key, name, appVersion(context), android.os.Build.VERSION.RELEASE))
+                        }
                     )
                 }
                 ShoppingChat(

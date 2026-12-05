@@ -55,7 +55,9 @@ data class SiteRow(
     /** The shopper chose to use this site without logging in. */
     val loginSkipped: Boolean,
     /** The shopper chose to let this site use its own idea of their area. */
-    val locationSkipped: Boolean
+    val locationSkipped: Boolean,
+    /** What went wrong reading this site lately, in words; null when reading it looks fine. */
+    val readTrouble: String? = null
 ) {
     val loginDone: Boolean get() = status?.login == LoginState.In
     val locationDone: Boolean get() = status?.location == LocationState.Set && warning == null
@@ -80,10 +82,13 @@ fun SitesCard(
     onManagePlatforms: () -> Unit,
     onCheckAgain: () -> Unit,
     /** Opens the empty-carts dialog; null while the app is busy with the panes. */
-    onEmptyCarts: (() -> Unit)?
+    onEmptyCarts: (() -> Unit)?,
+    /** Shares a report of a site's reading trouble, by site key. */
+    onReport: (String) -> Unit = {}
 ) {
     val readyCount = rows.count { it.ready }
     val active = rows.size
+    val troubled = rows.filter { it.readTrouble != null }
     // Open while something needs setting up; once every site is ready, one line, unless opened.
     var toggled by rememberSaveable { mutableStateOf<Boolean?>(null) }
     val expanded = toggled ?: (readyCount < active || deliveryText == null)
@@ -116,6 +121,14 @@ fun SitesCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                )
+            }
+            if (troubled.isNotEmpty()) {
+                Text(
+                    "Couldn't read ${troubled.joinToString { it.name }} lately · show",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.clickable { toggled = true }
                 )
             }
             return@Column
@@ -151,7 +164,7 @@ fun SitesCard(
             Spacer(Modifier.height(8.dp))
             HorizontalDivider()
             Spacer(Modifier.height(8.dp))
-            SiteLine(row, onSetUp, onSkipLogin, onSkipLocation)
+            SiteLine(row, onSetUp, onSkipLogin, onSkipLocation, onReport)
         }
         Spacer(Modifier.height(8.dp))
         Hint("Logging in shows your own prices and offers, and lets the app read real delivery fees later. You can skip logging in or setting the address on any site; it is still searched.")
@@ -203,7 +216,8 @@ private fun SiteLine(
     row: SiteRow,
     onSetUp: (String) -> Unit,
     onSkipLogin: (String, Boolean) -> Unit,
-    onSkipLocation: (String, Boolean) -> Unit
+    onSkipLocation: (String, Boolean) -> Unit,
+    onReport: (String) -> Unit
 ) {
     val s = row.status
     val (icon, tint) = when {
@@ -244,6 +258,12 @@ private fun SiteLine(
             row.warning?.takeIf { s?.location == LocationState.Set && !row.locationSkipped }?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
+            row.readTrouble?.let {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { onReport(row.key) }) { Text("Report", style = MaterialTheme.typography.labelSmall) }
+                }
+            }
         }
     }
 }
@@ -264,6 +284,31 @@ private fun StepLine(text: String, done: Boolean, skipLabel: String?, onSkip: ()
         }
     }
 }
+
+/** A site's latest failed read, for its line in the sites card. */
+fun troubleText(o: com.opencompares.android.shopping.ReadOutcome): String {
+    val what = when (o.kind) {
+        com.opencompares.android.shopping.ReadKind.Search -> "search results"
+        com.opencompares.android.shopping.ReadKind.Cart -> "cart"
+        com.opencompares.android.shopping.ReadKind.Bill -> "bill"
+    }
+    return "Couldn't read its $what lately: it ${o.issue?.text ?: "didn't make sense"}. The site may have changed its page."
+}
+
+/**
+ * Hands a reading report to the share sheet: the shopper picks where it goes (mail, chat), and
+ * sees it first. It holds counts and page shapes only, nothing about them or their carts.
+ */
+fun shareReadReport(context: android.content.Context, siteName: String, report: String) {
+    val send = android.content.Intent(android.content.Intent.ACTION_SEND)
+        .setType("text/plain")
+        .putExtra(android.content.Intent.EXTRA_SUBJECT, "Open Compares: couldn't read $siteName")
+        .putExtra(android.content.Intent.EXTRA_TEXT, report)
+    context.startActivity(android.content.Intent.createChooser(send, "Send the report"))
+}
+
+fun appVersion(context: android.content.Context): String =
+    runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?"
 
 private fun loginText(row: SiteRow): String {
     val s = row.status ?: return "Not checked yet"

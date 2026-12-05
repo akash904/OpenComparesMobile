@@ -232,7 +232,9 @@ class ShoppingSession(
     /** Where the charges seen on sites' bills are kept between runs, on the phone only; null keeps them in memory. */
     private val feeFile: java.io.File? = null,
     /** Where chats are kept on the phone, to open again after the app was closed; null keeps none. */
-    private val chatStore: ChatStore? = null
+    private val chatStore: ChatStore? = null,
+    /** Where how reading each site has gone is kept on the phone; null keeps it in memory. */
+    private val healthFile: java.io.File? = null
 ) {
     /** The charges each site showed on bills read lately, to tell what an order would cost there before filling. */
     private val fees: FeeBook = runCatching { feeFile?.takeIf { it.exists() }?.readText()?.let { FeeBook.parse(JSONArray(it)) } }
@@ -247,8 +249,7 @@ class ShoppingSession(
         fees.record(obs)
         feesVersion++
         val file = feeFile ?: return
-        val json = fees.toJson().toString()
-        scope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { file.writeText(json) } }
+        keepFile(file, fees.toJson().toString())
     }
 
     /** What [site] would likely charge on top of items costing [goods], from its recent bills; null if none is known. */
@@ -1797,14 +1798,21 @@ class ShoppingSession(
             val pagesBySite = searches.flatMap { it.pages }.groupBy { it.providerKey }
             val needLogin = sites.filter { key -> pagesBySite[key]?.all { it.needsLogin } == true }
             val needLocation = sites.filter { key -> pagesBySite[key]?.all { it.needsLocation } == true }
+            // A page that couldn't be read is no sign the site has nothing: it is said apart.
+            val unreadable = sites.filter { key ->
+                key !in needLogin && key !in needLocation && pagesBySite[key].orEmpty().let { pages ->
+                    pages.isNotEmpty() && pages.all { it.offers.isEmpty() } && pages.any { ReadChecks.search(it) != null }
+                }
+            }
             val noResults = sites.filter { key ->
-                key !in needLogin && key !in needLocation && pagesBySite[key].orEmpty().all { it.offers.isEmpty() }
+                key !in needLogin && key !in needLocation && key !in unreadable && pagesBySite[key].orEmpty().all { it.offers.isEmpty() }
             }
 
             val matches = matchAll(searches, driver)
-            val used = sites.filter { it !in needLogin && it !in needLocation && it !in noResults }
+            val used = sites.filter { it !in needLogin && it !in needLocation && it !in noResults && it !in unreadable }
             val result = BasketResult.from(searches, matches, used)
-            val warnings = used.mapNotNull(driver::warning)
+            val warnings = unreadable.map { "${driver.siteName(it)}'s page couldn't be read (it may have changed), so it was left out." } +
+                used.mapNotNull(driver::warning)
             val reused = items.size - toSearch.size
             val reusedNote = when {
                 reused == 0 -> null
@@ -2268,6 +2276,7 @@ class ShoppingSession(
         page == null -> SiteActivity("The page didn't load", SiteActivity.State.NeedsYou)
         page.needsLogin -> SiteActivity("Asks you to log in", SiteActivity.State.NeedsYou)
         page.needsLocation -> SiteActivity("Needs a delivery address", SiteActivity.State.NeedsYou)
+        ReadChecks.search(page) != null -> SiteActivity("Couldn't read this page", SiteActivity.State.NeedsYou)
         page.offers.isEmpty() -> SiteActivity("Nothing found", SiteActivity.State.Done)
         else -> SiteActivity("Found ${page.offers.size} products", SiteActivity.State.Done)
     }
@@ -3158,9 +3167,20 @@ class ShoppingSession(
             }
             last = now
         }
-        val lines = settled ?: last?.takeIf { it.isNotEmpty() } ?: return null
+        val lines = settled ?: last?.takeIf { it.isNotEmpty() }
+        if (lines == null) {
+            noteRead(ReadOutcome(site, ReadKind.Cart, System.currentTimeMillis(), ReadIssue("cart_unread", "showed a cart whose lines couldn't be read")))
+            return null
+        }
         val bill = if (lines.isEmpty()) null else billOnPage(driver, site)?.bill
         val contents = CartContents(site, CartContents.withOwners(lines, owned, site), bill, System.currentTimeMillis())
+        val issue = ReadChecks.cart(contents)
+        noteRead(ReadOutcome(site, ReadKind.Cart, System.currentTimeMillis(), issue,
+            "${lines.size} lines, ${contents.units} units, ${lines.count { it.shownPrice != null }} with a price, bill ${if (bill == null) "not read" else "read"}"))
+        if (issue != null) {
+            val note = "${driver.siteName(site)}'s cart may not have been read right: its lines don't add up to the bill's item total. Check the cart on the site before you rely on it."
+            if ((entries.lastOrNull() as? ChatEntry.FromAssistant)?.text != note) add { ChatEntry.FromAssistant(it, note) }
+        }
         cartContents[site] = contents
         changedCarts.remove(site)
         return contents
@@ -3202,10 +3222,16 @@ class ShoppingSession(
             val bill = runCatching { BillParser.parse(json) }.getOrNull()
             if (bill != null) {
                 if (debugLog) Log.d(TAG, "$site bill: $raw")
-                noteFees(site, bill)
+                val issue = ReadChecks.bill(bill)
+                // A bill that doesn't hold together would make wrong fee estimates.
+                if (issue == null) noteFees(site, bill) else Log.w(TAG, "$site bill: ${issue.code}")
+                val off = bill.lines.sumOf { it.amount } - bill.toPay
+                noteRead(ReadOutcome(site, ReadKind.Bill, System.currentTimeMillis(), issue,
+                    "rows: ${bill.lines.joinToString { it.label }}" + if (issue != null) "; lines minus total ${formatRupees(off)}" else ""))
                 return BillRead(bill, empty = false)
             }
         }
+        noteRead(ReadOutcome(site, ReadKind.Bill, System.currentTimeMillis(), ReadIssue("bill_unread", "showed a cart without a bill that could be read")))
         return null
     }
 
@@ -3253,10 +3279,56 @@ class ShoppingSession(
     /** Searches one site, trying once more if it shows a login page instead of results. */
     private suspend fun searchSite(driver: PaneDriver, key: String, query: String): PageOffers? {
         val first = searchOnce(driver, key, query)
-        if (first?.needsLogin != true) return first
-        // Instamart, for one, shows its login wall for some searches and not for the next.
-        delay(LOGIN_RETRY_DELAY_MS)
-        return searchOnce(driver, key, query) ?: first
+        val page = if (first?.needsLogin != true) first else {
+            // Instamart, for one, shows its login wall for some searches and not for the next.
+            delay(LOGIN_RETRY_DELAY_MS)
+            searchOnce(driver, key, query) ?: first
+        }
+        noteSearch(key, query, page)
+        return page
+    }
+
+    // How reading each site goes
+
+    /** How reading each site has gone lately; the sites card shows trouble and offers a report. */
+    val health = SiteHealth(healthFile)
+
+    /** Notes how a search page read, unless it was a login or address wall: those aren't the reader's doing. */
+    private fun noteSearch(site: String, query: String, page: PageOffers?) {
+        if (page != null && (page.needsLogin || page.needsLocation)) return
+        val issue = if (page == null) ReadIssue("not_loaded", "didn't load its search page") else ReadChecks.search(page)
+        noteRead(ReadOutcome(site, ReadKind.Search, System.currentTimeMillis(), issue, page?.let { SiteHealth.searchDetail(query, it) } ?: "query \"$query\""))
+        if (issue != null) Log.w(TAG, "$site search '$query': ${issue.code}")
+    }
+
+    private fun noteRead(outcome: ReadOutcome) {
+        health.note(outcome)
+        val file = health.keepFile ?: return
+        keepFile(file, health.toJson())
+    }
+
+    /** One write to the app's small files at a time: two at once leave a file garbled. */
+    private val fileLock = Mutex()
+
+    /** The newest text waiting to be written, by file: a write always takes the newest. */
+    private val pendingFiles = HashMap<java.io.File, String>()
+
+    /** Writes [text] to [file] off the main thread, as a new copy swapped in whole. */
+    private fun keepFile(file: java.io.File, text: String) {
+        synchronized(pendingFiles) { pendingFiles[file] = text }
+        scope.launch(Dispatchers.IO) {
+            fileLock.withLock {
+                val text = synchronized(pendingFiles) { pendingFiles.remove(file) } ?: return@withLock
+                runCatching {
+                    val tmp = java.io.File(file.parentFile, file.name + ".tmp")
+                    tmp.writeText(text)
+                    if (!tmp.renameTo(file)) {
+                        file.delete()
+                        tmp.renameTo(file)
+                    }
+                }
+            }
+        }
     }
 
     /**

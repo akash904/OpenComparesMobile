@@ -165,7 +165,7 @@ fun isPhonePage(page: PageOffers): Boolean =
 fun withoutOtherStore(page: PageOffers): PageOffers {
     val other = OTHER_STORE[page.providerKey] ?: return page
     val kept = page.offers.filter { o -> o.link?.let { !other.containsMatchIn(it) } ?: true }
-    return if (kept.size == page.offers.size) page else page.copy(offers = kept)
+    return if (kept.size == page.offers.size) page else page.copy(offers = kept, otherStore = page.offers.size - kept.size)
 }
 
 /**
