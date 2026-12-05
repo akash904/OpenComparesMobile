@@ -37,6 +37,7 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.AutoMode
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.RestartAlt
@@ -218,6 +219,19 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
     var showChat by rememberSaveable { mutableStateOf(true) }
     var confirmReset by remember { mutableStateOf(false) }
     var showPastChats by remember { mutableStateOf(false) }
+    var showMemory by remember { mutableStateOf(false) }
+    if (showMemory) {
+        val shopping = viewModel.shopping
+        MemoryDialog(
+            memory = shopping.memory,
+            onEnabled = shopping::setMemoryEnabled,
+            onAdd = shopping::addMemory,
+            onEdit = shopping::editMemory,
+            onDelete = shopping::forgetMemory,
+            onForgetAll = shopping::forgetAllMemory,
+            onDismiss = { showMemory = false }
+        )
+    }
     // A site's reading report, while the dialog asking to file it on GitHub is open: its name and text.
     var reportFor by remember { mutableStateOf<Pair<String, String>?>(null) }
     reportFor?.let { (name, report) -> ReadReportDialog(name, report, onDismiss = { reportFor = null }) }
@@ -446,6 +460,14 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                                         onClick = {
                                             chatMenuOpen = false
                                             showPastChats = true
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Memory") },
+                                        leadingIcon = { Icon(Icons.Outlined.Lightbulb, contentDescription = null) },
+                                        onClick = {
+                                            chatMenuOpen = false
+                                            showMemory = true
                                         }
                                     )
                                     DropdownMenuItem(

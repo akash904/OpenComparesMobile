@@ -1,13 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?><!--
    What Android may back up (Android 12 and later).
    See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   Kept chats stay on the phone: they are never backed up to the cloud or copied to another phone.
+   Kept chats and what the app remembers about the shopper stay on the phone: they are never
+   backed up to the cloud or copied to another phone.
 -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="file" path="chats/" />
+        <exclude domain="file" path="memory.json" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="chats/" />
+        <exclude domain="file" path="memory.json" />
     </device-transfer>
 </data-extraction-rules>

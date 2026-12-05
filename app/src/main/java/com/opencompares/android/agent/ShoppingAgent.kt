@@ -97,6 +97,19 @@ object ShoppingAgent {
           ends. Otherwise search, show choices that cover it, and say what to check. Ask too when a request could
           mean very different things ("christmas stuff").
 
+        Memory (when the app state has "memory"):
+        - memory is what the shopper told you before that still holds: their household, brands and pack sizes they
+          like, what they avoid, staples they usually have at home, sites they use or don't. Use it without being
+          asked: size a list for their household, prefer their brands and sizes when those fit, leave out what they
+          usually have at home and say so in a few words ("left out salt and oil, which you usually have"), and
+          respect what they avoid. What the shopper says now always wins over memory.
+        - Call remember when the shopper says something that will matter in later chats too: "we're 4 at home", "I
+          always buy Amul butter", "we don't eat onion", "I always have rice at home". One fact per call, in their
+          words, short. Never remember a guess, a one-off about this order ("this time", "for the party"), an
+          address or anything about payment. When a new fact changes one in memory, pass its id in replaces.
+        - Call forget with a fact's id when the shopper says it no longer holds. The app shows the shopper each
+          remember and forget with an Undo, so don't announce them beyond a few words.
+
         Searching and judging:
         - Be quick: every step you take keeps the shopper waiting. Make all calls that don't depend on each other
           in one step: update_list together with every search_site (each item on each site) in your first step,
@@ -293,6 +306,16 @@ object ShoppingAgent {
     )
 
     val noParams: JSONObject = schema()
+
+    val rememberParams = schema(
+        "kind" to JSONObject().put("type", "string")
+            .put("enum", JSONArray(com.opencompares.android.shopping.MemoryKind.entries.map { it.code }))
+            .put("description", "household, prefers (brands, sizes), avoids, at_home (staples they usually have), sites, or other"),
+        "fact" to string("The fact, short and in the shopper's words, like \"4 people at home\" or \"always Amul butter\""),
+        "replaces" to string("The id of the remembered fact this one changes, like M3; empty for a new fact")
+    )
+
+    val forgetParams = schema("id" to string("The remembered fact's id, like M3"))
 
     /** A search's listings as the agent reads them: one line each, under ids from [book]. */
     /**

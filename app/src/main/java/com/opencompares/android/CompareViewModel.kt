@@ -172,7 +172,8 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
         feeFile = java.io.File(application.filesDir, "site_fees.json"),
         chatStore = com.opencompares.android.shopping.ChatStore(java.io.File(application.filesDir, "chats")),
         healthFile = java.io.File(application.filesDir, "site_health.json"),
-        hintsFile = java.io.File(application.filesDir, "site_hints.json")
+        hintsFile = java.io.File(application.filesDir, "site_hints.json"),
+        memoryFile = java.io.File(application.filesDir, "memory.json")
     )
 
     // Site setup: login and delivery location on each marketplace

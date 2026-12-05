@@ -158,6 +158,7 @@ object AssistantPrompts {
                 is ChatEntry.CartContentsCard -> "App: showed ${siteName(entry.contents.providerKey)}'s cart: " +
                     entry.contents.lines.joinToString { "${it.count}× ${it.name}" }.take(LINE_CHARS).ifEmpty { "empty" }
                 is ChatEntry.SiteNeedsYou -> "App: offered a button to log in on ${siteName(entry.providerKey)}"
+                is ChatEntry.MemoryNote -> null
             }
         }
 

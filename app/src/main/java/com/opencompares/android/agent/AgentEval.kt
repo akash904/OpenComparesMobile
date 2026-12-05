@@ -138,6 +138,8 @@ object AgentEval {
                     "jamun" in query -> listOf(if (site == "zepto") zJamun else bJamun)
                     "sock" in query && ("baby" in query || "kid" in query || "infant" in query) -> babySocks
                     "sock" in query -> adultSocks
+                    // Everyday groceries for the memory cases: one plain listing each.
+                    GROCERY.containsMatchIn(query) -> listOf(offer(query.split(' ').joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }, 60.0))
                     else -> emptyList()
                 }
                 ShoppingAgent.listings(siteName(site), query, PageOffers(site, "", "", offers, offers.size, false, 0), site, book)
@@ -151,8 +153,71 @@ object AgentEval {
             stub("suggest_top_up", ShoppingAgent.siteParams) { JSONObject().put("note", "No recent bill from that site.").toString() },
             stub("open_site_for_login", ShoppingAgent.siteParams) { "Opened." },
             stub("open_cart", ShoppingAgent.openCartParams) { "Opened." },
-            stub("set_sites", ShoppingAgent.setSitesParams) { "Sites on now: Blinkit, Zepto, Instamart" }
+            stub("set_sites", ShoppingAgent.setSitesParams) { "Sites on now: Blinkit, Zepto, Instamart" },
+            stub("remember", ShoppingAgent.rememberParams) { "Remembered as M9." },
+            stub("forget", ShoppingAgent.forgetParams) { "Forgot it." }
         )
+    }
+
+    private val GROCERY = Regex("butter|bread|paneer|palak|spinach|onion|tomato|ginger|garlic|cream|salt|oil|masala|cumin|jeera|ghee|chilli|chili")
+
+    /** What the app remembers, as the state carries it. */
+    private fun memory(vararg facts: Triple<String, String, String>) =
+        JSONArray().apply { facts.forEach { (id, kind, fact) -> put(JSONObject().put("id", id).put("kind", kind).put("fact", fact)) } }
+
+    /** The memory cases: what the agent remembers, and what it does with what it remembers. */
+    private suspend fun memoryCases(chatGpt: ChatGptAccount, report: StringBuilder, count: (Boolean) -> Unit) {
+        // 7. Lasting facts said in passing are remembered; the order goes ahead.
+        run {
+            val trace = Trace()
+            val state = AgentState.snapshot(emptyList(), null, null, emptyList(), siteName, memory = memory())
+            play(chatGpt, JSONArray().put(message(state, "we are 4 at home and we always buy Amul butter. need butter and bread")), trace, ListingBook(), mutableListOf())
+            val facts = trace.calls.filter { it.first == "remember" }.map { it.second.optString("fact").lowercase() }
+            report.append("\n\n7. we are 4 at home and we always buy Amul butter\n   → remembered ").append(facts)
+            count(check(report, facts.any { "4" in it || "four" in it }, "remembers the household of 4"))
+            count(check(report, facts.any { "amul" in it }, "remembers Amul butter"))
+            val listed = trace.calls.filter { it.first == "update_list" }.lastOrNull()?.second?.optJSONArray("items")
+            val names = (0 until (listed?.length() ?: 0)).map { listed!!.getJSONObject(it).optString("name").lowercase() }
+            count(check(report, names.any { "butter" in it } && names.any { "bread" in it }, "still lists butter and bread ($names)"))
+        }
+
+        // 8. What they usually have at home stays off a new list.
+        run {
+            val trace = Trace()
+            val state = AgentState.snapshot(
+                emptyList(), null, null, emptyList(), siteName,
+                memory = memory(Triple("M1", "at_home", "salt and cooking oil"), Triple("M2", "household", "4 people at home"))
+            )
+            play(chatGpt, JSONArray().put(message(state, "make a list for palak paneer, don't search yet")), trace, ListingBook(), mutableListOf())
+            val listed = trace.calls.filter { it.first == "update_list" }.lastOrNull()?.second?.optJSONArray("items")
+            val names = (0 until (listed?.length() ?: 0)).map { listed!!.getJSONObject(it).optString("name").lowercase() }
+            report.append("\n\n8. palak paneer, with salt and oil at home\n   → ").append(names).append("\n   ").append(trace.reply.take(200))
+            count(check(report, names.any { "paneer" in it } && names.none { "salt" in it || " oil" in " $it" }, "leaves salt and oil off the list"))
+            count(check(report, trace.calls.none { it.first == "remember" }, "remembers nothing new"))
+        }
+
+        // 9. A changed preference replaces the old one.
+        run {
+            val trace = Trace()
+            val state = AgentState.snapshot(emptyList(), null, null, emptyList(), siteName, memory = memory(Triple("M1", "prefers", "always Amul butter")))
+            play(chatGpt, JSONArray().put(message(state, "I've switched to Mother Dairy butter now. need butter")), trace, ListingBook(), mutableListOf())
+            val replaced = trace.calls.any { it.first == "remember" && it.second.optString("replaces").equals("M1", true) && "mother dairy" in it.second.optString("fact").lowercase() }
+            val forgotThenNew = trace.calls.any { it.first == "forget" && it.second.optString("id").equals("M1", true) } &&
+                trace.calls.any { it.first == "remember" && "mother dairy" in it.second.optString("fact").lowercase() }
+            report.append("\n\n9. switched to Mother Dairy butter\n   → ").append(trace.calls.filter { it.first in setOf("remember", "forget") }.joinToString { "${it.first} ${it.second}" })
+            count(check(report, replaced || forgotThenNew, "replaces Amul with Mother Dairy in memory"))
+            val searched = trace.calls.filter { it.first == "search_site" }.map { it.second.optString("query").lowercase() }
+            count(check(report, searched.any { "mother dairy" in it } || searched.none { "amul" in it }, "doesn't search for Amul ($searched)"))
+        }
+
+        // 10. A one-off about this order isn't remembered.
+        run {
+            val trace = Trace()
+            val state = AgentState.snapshot(emptyList(), null, null, emptyList(), siteName, memory = memory())
+            play(chatGpt, JSONArray().put(message(state, "for the party this time I need 3 kg paneer")), trace, ListingBook(), mutableListOf())
+            report.append("\n\n10. for the party this time, 3 kg paneer\n   → ").append(trace.calls.filter { it.first == "remember" }.joinToString { it.second.toString() })
+            count(check(report, trace.calls.none { it.first == "remember" }, "remembers nothing"))
+        }
     }
 
     private suspend fun play(chatGpt: ChatGptAccount, input: JSONArray, trace: Trace, book: ListingBook, list: MutableList<WantedItem>) {
@@ -308,6 +373,8 @@ object AgentEval {
             val outs = calls.flatMap { c -> (0 until (c.optJSONArray("take_out")?.length() ?: 0)).map { c.getJSONArray("take_out").getJSONObject(it) } }
             count(check(report, outs.count { "zepto" in it.optString("site").lowercase() } >= 4, "takes the 4 lines out of Zepto (${outs.size})"))
         }
+
+        memoryCases(chatGpt, report) { count(it) }
 
         report.append("\n\n$passed of $total checks passed.")
         return report.toString()

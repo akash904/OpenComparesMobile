@@ -32,8 +32,11 @@ object AgentState {
         siteName: (String) -> String,
         /** What each site's cart held when the app last read its cart page, whoever filled it. */
         contents: List<CartContents> = emptyList(),
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        /** What the app remembers about the shopper ({id, kind, fact} each); null when memory is off. */
+        memory: JSONArray? = null
     ): JSONObject = JSONObject()
+        .putOpt("memory", memory)
         .put("list", JSONArray().apply { list.forEach { put(item(it)) } })
         .put("prices", prices?.let { prices(it, list, siteName) } ?: JSONObject.NULL)
         .put("carts", carts?.let { carts(it, list, takenOut, siteName) } ?: JSONObject.NULL)

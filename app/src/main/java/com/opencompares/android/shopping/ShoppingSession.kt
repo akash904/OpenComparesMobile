@@ -118,6 +118,18 @@ sealed interface ChatEntry {
 
     /** A site wants the shopper to log in or set the address: a button to open it, for when they choose. */
     data class SiteNeedsYou(override val id: Long, val providerKey: String) : ChatEntry
+
+    /**
+     * The agent remembered [fact] (in place of [was], if it changed one), or [forgot] it, shown as
+     * one line with Undo; [undone] once the shopper took it back.
+     */
+    data class MemoryNote(
+        override val id: Long,
+        val fact: MemoryFact,
+        val forgot: Boolean,
+        val was: MemoryFact? = null,
+        val undone: Boolean = false
+    ) : ChatEntry
 }
 
 /**
@@ -236,7 +248,9 @@ class ShoppingSession(
     /** Where how reading each site has gone is kept on the phone; null keeps it in memory. */
     private val healthFile: java.io.File? = null,
     /** Where what the app learned about each site's pages is kept; null keeps it in memory. */
-    private val hintsFile: java.io.File? = null
+    private val hintsFile: java.io.File? = null,
+    /** Where what the app remembers about the shopper is kept, on the phone only; null keeps it in memory. */
+    private val memoryFile: java.io.File? = null
 ) {
     /** The charges each site showed on bills read lately, to tell what an order would cost there before filling. */
     private val fees: FeeBook = runCatching { feeFile?.takeIf { it.exists() }?.readText()?.let { FeeBook.parse(JSONArray(it)) } }
@@ -658,7 +672,7 @@ class ShoppingSession(
         val sites = AssistantPrompts.sites(on.map(driver::siteName), (driver.allSites - on.toSet()).map(driver::siteName))
         compactAgentInput()
         val events = appEvents(driver::siteName)
-        val state = AgentState.snapshot(list, lastResult, lastComparison, takenOut, driver::siteName, cartContents.values.toList())
+        val state = AgentState.snapshot(list, lastResult, lastComparison, takenOut, driver::siteName, cartContents.values.toList(), memory = memory.forAgent())
         // The app's state goes with every message, so the agent answers from what the shopper
         // sees now (bills included), not from what it remembers of earlier tool results.
         val content = sites + "\n\n" +
@@ -759,7 +773,7 @@ class ShoppingSession(
                 useSites(driver, turn)
                 "Sites on now: " + driver.siteKeys.joinToString { driver.siteName(it) }
             }
-        )
+        ) + memoryTools()
         runSteps.clear()
         // What the agent did since its last turn, to say what it is thinking about now.
         val lastBatch = mutableSetOf<String>()
@@ -1164,6 +1178,8 @@ class ShoppingSession(
                 "site itself: its cart icon went from ${entry.before} to ${entry.now}. Read it with read_cart before planning around it."
             is ChatEntry.CartContentsCard -> "App: read ${siteName(entry.contents.providerKey)}'s cart and showed it (it is in cart_contents in the state)."
             is ChatEntry.SiteNeedsYou -> null
+            // What is remembered now is in the state.
+            is ChatEntry.MemoryNote -> null
         }
     }.joinToString("\n")
 
@@ -1174,6 +1190,8 @@ class ShoppingSession(
         "product_details" -> book[step.args.optString("id")]?.let { "Read ${shortName(it.offer.name)} on ${driver.siteName(it.site)}" }
         "show_results" -> "Showed the choices"
         "update_list" -> "Updated your list"
+        "remember" -> "Remembered “${shortName(step.args.optString("fact"))}”"
+        "forget" -> "Forgot something remembered"
         "ask_shopper" -> "Asked you"
         "look_at" -> runCatching { JSONObject(step.output).optJSONArray("shown")?.length() }.getOrNull()
             ?.let { n -> if (n == 0) "No photos found" else "Looked at $n photo${if (n == 1) "" else "s"}" }
@@ -3397,6 +3415,77 @@ class ShoppingSession(
             Log.i(TAG, "$site card hint: $change")
             hintsFile?.let { keepFile(it, hints.toJson()) }
         }
+    }
+
+    // What the app remembers about the shopper
+
+    /** Lasting facts about the shopper, across chats: the agent adds to them, the Memory screen edits them. */
+    val memory = ShopperMemory(runCatching { memoryFile?.takeIf { it.exists() }?.readText() }.getOrNull())
+
+    private fun saveMemory() {
+        memoryFile?.let { keepFile(it, memory.toJson()) }
+    }
+
+    /** The agent's tools for memory, while memory is on. */
+    private fun memoryTools(): List<AgentTool> = if (!memory.enabled) emptyList() else listOf(
+        AgentTool(
+            "remember",
+            "Remembers a lasting fact about the shopper for later chats. The shopper sees it in the chat with an Undo.",
+            ShoppingAgent.rememberParams
+        ) { args ->
+            val (fact, was) = memory.remember(
+                MemoryKind.of(args.optString("kind")), args.optString("fact"), args.optString("replaces").ifBlank { null }
+            ) ?: return@AgentTool JSONObject().put("error", "Give the fact.").toString()
+            saveMemory()
+            add { ChatEntry.MemoryNote(it, fact, forgot = false, was = was) }
+            "Remembered as ${fact.id}" + (was?.let { " in place of \"${it.text}\"" } ?: "") + "."
+        },
+        AgentTool("forget", "Forgets a remembered fact that no longer holds. The shopper sees it with an Undo.", ShoppingAgent.forgetParams) { args ->
+            val fact = memory.forget(args.optString("id"))
+                ?: return@AgentTool JSONObject().put("error", "Nothing remembered has the id ${args.optString("id")}.").toString()
+            saveMemory()
+            add { ChatEntry.MemoryNote(it, fact, forgot = true) }
+            "Forgot \"${fact.text}\"."
+        }
+    )
+
+    /** Takes back a memory change shown in the chat: puts back what was forgotten or replaced, or forgets what was added. */
+    fun undoMemoryNote(entryId: Long) {
+        val i = entries.indexOfFirst { it.id == entryId }
+        val note = entries.getOrNull(i) as? ChatEntry.MemoryNote ?: return
+        if (note.undone) return
+        when {
+            note.forgot -> memory.restore(note.fact)
+            note.was != null -> memory.restore(note.was)
+            else -> memory.forget(note.fact.id)
+        }
+        entries[i] = note.copy(undone = true)
+        saveMemory()
+    }
+
+    fun setMemoryEnabled(on: Boolean) {
+        memory.enabled = on
+        saveMemory()
+    }
+
+    fun addMemory(kind: MemoryKind, text: String) {
+        memory.remember(kind, text)
+        saveMemory()
+    }
+
+    fun editMemory(id: String, kind: MemoryKind, text: String) {
+        memory.edit(id, kind, text)
+        saveMemory()
+    }
+
+    fun forgetMemory(id: String) {
+        memory.forget(id)
+        saveMemory()
+    }
+
+    fun forgetAllMemory() {
+        memory.forgetAll()
+        saveMemory()
     }
 
     /** What the app has learned about each site's pages, tried first when reading them. */

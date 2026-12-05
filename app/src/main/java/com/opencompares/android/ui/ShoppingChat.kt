@@ -353,6 +353,7 @@ fun ShoppingChat(
                                 { onSend("Compare my ${siteName(entry.contents.providerKey)} cart with the other sites") }
                             } else null
                         )
+                        is ChatEntry.MemoryNote -> MemoryNoteRow(entry, onUndo = { session.undoMemoryNote(entry.id) })
                     }
                 }
                 if (!signedIn) {

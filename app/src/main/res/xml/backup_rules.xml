@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?><!--
    What Android may back up (Android 11 and earlier).
    See https://developer.android.com/guide/topics/data/autobackup
-   Kept chats stay on the phone: they are never backed up.
+   Kept chats and what the app remembers about the shopper stay on the phone: they are never backed up.
 -->
 <full-backup-content>
     <exclude domain="file" path="chats/" />
+    <exclude domain="file" path="memory.json" />
 </full-backup-content>

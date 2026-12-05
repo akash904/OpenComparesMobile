@@ -30,7 +30,15 @@ object ChatJson {
             .num("toPay", e.toPay).putOpt("units", e.units)
         is ChatEntry.CartContentsCard -> obj("cartContents", e.id).put("contents", contents(e.contents))
         is ChatEntry.SiteNeedsYou -> obj("siteNeedsYou", e.id).put("site", e.providerKey)
+        is ChatEntry.MemoryNote -> obj("memory", e.id).put("fact", fact(e.fact)).put("forgot", e.forgot)
+            .putOpt("was", e.was?.let(::fact)).put("undone", e.undone)
     }
+
+    private fun fact(f: MemoryFact): JSONObject =
+        JSONObject().put("id", f.id).put("kind", f.kind.code).put("text", f.text).put("created", f.createdAt).put("updated", f.updatedAt)
+
+    private fun fact(o: JSONObject): MemoryFact =
+        MemoryFact(o.getString("id"), MemoryKind.of(o.optString("kind")), o.getString("text"), o.optLong("created"), o.optLong("updated"))
 
     /** The entry, or null for one this version doesn't know. */
     fun entry(o: JSONObject): ChatEntry? = runCatching {
@@ -56,6 +64,9 @@ object ChatJson {
             )
             "cartContents" -> ChatEntry.CartContentsCard(id, contents(o.getJSONObject("contents")))
             "siteNeedsYou" -> ChatEntry.SiteNeedsYou(id, o.getString("site"))
+            "memory" -> ChatEntry.MemoryNote(
+                id, fact(o.getJSONObject("fact")), o.optBoolean("forgot"), o.optJSONObject("was")?.let(::fact), o.optBoolean("undone")
+            )
             else -> null
         }
     }.getOrNull()
