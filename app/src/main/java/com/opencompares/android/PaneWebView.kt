@@ -451,6 +451,7 @@ private fun createPaneWebView(
     // Older WebViews fall back to installing it when a page finishes loading.
     if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
         WebViewCompat.addDocumentStartJavaScript(this, GEO_SHIM, setOf("*"))
+        WebViewCompat.addDocumentStartJavaScript(this, NO_SERVICE_WORKER, NO_SERVICE_WORKER_SITES)
     }
 
     // New panes start where the pane last was, e.g. after a crash recovery.
@@ -522,6 +523,27 @@ private val GEO_SHIM = """
         geo.watchPosition = function (success, error) { answer(success, error); return nextId++; };
         geo.clearWatch = function () {};
         window.__ocGeoInstalled = true;
+      } catch (e) {}
+    })();
+""".trimIndent()
+
+/**
+ * Sites whose service worker is kept out of the panes. A service worker runs with the WebView's
+ * own phone user agent and client hints, not the pane's, so a page it fetches comes back as the
+ * site's phone page: Flipkart's desktop pane got one for about one search in four. Every pane
+ * gets the rule, since a pane on the site's phone pages (Flipkart Minutes) would register it again.
+ */
+private val NO_SERVICE_WORKER_SITES = setOf("https://www.flipkart.com")
+
+/** Removes the site's service worker and refuses a new one (see [NO_SERVICE_WORKER_SITES]). */
+private val NO_SERVICE_WORKER = """
+    (function () {
+      try {
+        var sw = navigator.serviceWorker;
+        if (!sw || window.__ocNoWorker) return;
+        window.__ocNoWorker = true;
+        sw.getRegistrations().then(function (rs) { rs.forEach(function (r) { r.unregister(); }); }).catch(function () {});
+        sw.register = function () { return Promise.reject(new DOMException("Service workers are off here", "SecurityError")); };
       } catch (e) {}
     })();
 """.trimIndent()
