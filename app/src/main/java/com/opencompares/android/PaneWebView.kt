@@ -67,6 +67,22 @@ class PaneWebView(context: Context) : ScrollChainingWebView(context) {
     var isDestroyed = false
         private set
 
+    /**
+     * Tells the page its window shows even while it doesn't. With the app out of sight a page
+     * is hidden and gets no animation frames, and some sites (Zepto, Instamart) then never draw
+     * their search results, so a run going on out of sight read them as blank.
+     */
+    var showAlways = false
+        set(value) {
+            if (field == value) return
+            field = value
+            super.onWindowVisibilityChanged(if (value) View.VISIBLE else windowVisibility)
+        }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(if (showAlways) View.VISIBLE else visibility)
+    }
+
     fun destroyNow() {
         if (isDestroyed) return
         isDestroyed = true
@@ -89,7 +105,7 @@ class PaneWebViewStore {
     /** Returns this pane's view, creating it if needed, detached and ready to attach. */
     fun obtain(key: String, context: Context, create: (Context) -> PaneWebView): PaneWebView {
         val existing = views[key]?.takeUnless { it.isDestroyed }
-        val view = existing ?: create(context).also { views[key] = it }
+        val view = existing ?: create(context).also { it.showAlways = showAlways; views[key] = it }
         (view.parent as? ViewGroup)?.removeView(view)
         return view
     }
@@ -107,6 +123,14 @@ class PaneWebViewStore {
     }
 
     private var paused = false
+
+    private var showAlways = false
+
+    /** While a run needs the sites, their pages stay shown even with the app out of sight. */
+    fun showAlways(on: Boolean) {
+        showAlways = on
+        views.values.forEach { it.showAlways = on }
+    }
 
     /**
      * The app is out of sight and nothing is running in the sites: pause them. A shopping run

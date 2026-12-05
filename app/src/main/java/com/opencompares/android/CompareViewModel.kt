@@ -6,6 +6,7 @@ import android.location.Address
 import android.location.Geocoder
 import android.location.Location
 import android.os.Build
+import android.os.SystemClock
 import android.webkit.WebViewClient
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -77,7 +78,16 @@ data class PaneState(
     /** Counts finished page loads, so code driving the pane can wait for the next one. */
     val loads: Int = 0
 ) {
-    fun navigate(url: String) = copy(navUrl = url, navId = navId + 1, error = null)
+    /**
+     * A crashed pane's new WebView opens [currentUrl] and counts every navigation so far as
+     * done, so a page asked for while it was down is made its starting page instead of lost.
+     */
+    fun navigate(url: String) = copy(
+        navUrl = url,
+        navId = navId + 1,
+        error = null,
+        currentUrl = if (error?.kind == PaneError.Kind.Crashed) url else currentUrl
+    )
 
     fun reload() = copy(reloadId = reloadId + 1, error = null)
 
@@ -433,6 +443,8 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
                 .filter { pane(it).error?.kind != PaneError.Kind.Crashed }
                 .map { it.key }
 
+        override val stoppedSites: List<String> get() = crashedSites
+
         override val allSites: List<String> get() = providers.map { it.key }
 
         override fun useSites(keys: Set<String>) {
@@ -533,6 +545,25 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
     fun toggleDesktop(key: String) = updatePane(key) { it.toggleDesktop() }
 
     fun retry(key: String) = updatePane(key) { it.retry() }
+
+    /** Sites that are on whose page crashed, waiting to be built again. */
+    val crashedSites: List<String>
+        get() = visibleProviders.filter { pane(it).error?.kind == PaneError.Kind.Crashed }.map { it.key }
+
+    /** When each pane was last rebuilt by itself after its page crashed, as elapsed realtime. */
+    private val rebuiltAt = mutableMapOf<String, Long>()
+
+    /**
+     * Rebuilds a crashed pane without waiting for a tap on Reload, while a run needs it; at most
+     * once a minute per pane, so a page that keeps running the phone out of memory stays down.
+     */
+    fun rebuildCrashed(key: String) {
+        val now = SystemClock.elapsedRealtime()
+        val last = rebuiltAt[key]
+        if (last != null && now - last < 60_000L) return
+        rebuiltAt[key] = now
+        updatePane(key) { if (it.error?.kind == PaneError.Kind.Crashed) it.retry() else it }
+    }
 
     // Layout
 

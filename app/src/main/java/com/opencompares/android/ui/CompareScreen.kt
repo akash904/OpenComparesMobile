@@ -162,11 +162,15 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
             // While a run goes on, a notification keeps Android from stopping the app when it is
             // out of sight, says what the run is doing, and can stop it.
             viewModel.shopping.busy.collect { busy ->
+                store.showAlways(busy)
                 if (busy) ShoppingRunService.start(context) else ShoppingRunService.stop(context)
             }
         }
         onDispose {
             job.cancel()
+            // The panes go with the screen, and a run can't go on without them: stop it rather
+            // than let every later step fail on a destroyed page.
+            viewModel.shopping.stop()
             ShoppingRunService.stop(context)
             store.destroyAll()
         }
@@ -182,6 +186,13 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
             askedNotifications = true
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+    }
+    // Every site's page runs in one page process, so one crash takes all of them down. While a
+    // run needs them they're built again at once, not left for a tap on Reload. Out of sight the
+    // screen doesn't update, so then it happens as soon as the app is back on screen.
+    val crashedSites = viewModel.crashedSites
+    LaunchedEffect(running, crashedSites) {
+        if (running) crashedSites.forEach(viewModel::rebuildCrashed)
     }
     // Free the WebViews of marketplaces the user turned off.
     val selectedKeys = settings?.selectedProviders

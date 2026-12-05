@@ -27,7 +27,9 @@
             android:hardwareAccelerated="true"
             android:windowSoftInputMode="adjustResize"
             android:launchMode="singleTask"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density">
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode|fontScale|fontWeightAdjustment|locale|layoutDirection|mcc|mnc|touchscreen|colorMode|grammaticalGender">
+            <!-- Compose redraws for every one of these changes. Rebuilding the activity instead
+                 would destroy the site panes under a running search or cart fill. -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 

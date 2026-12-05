@@ -2,6 +2,8 @@ package com.opencompares.android.chatgpt
 
 import android.content.Context
 import android.util.Base64
+import android.util.Log
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -191,21 +193,38 @@ class ChatGptAccount private constructor(private val appContext: Context) {
     }
 
     /** Sends one prompt to the plan's model and returns the whole reply. */
-    suspend fun ask(instructions: String, prompt: String, onDelta: (String) -> Unit = {}): String {
+    suspend fun ask(instructions: String, prompt: String, onDelta: (String) -> Unit = {}): String = overDrops {
         val token = accessToken()
         val model = chooseModel(token, refresh = false)
-        return client.streamText(token, model, userInput(prompt), instructions, onDelta)
+        client.streamText(token, model, userInput(prompt), instructions, onDelta)
+    }
+
+    /**
+     * Runs [request] again when the connection drops (Wi-Fi to mobile data, a lift, a tunnel),
+     * for about a minute, instead of ending a run that may have searched for minutes. Nothing
+     * is kept at OpenAI between tries (`store: false`), so a try sends the whole request again.
+     */
+    private suspend fun <T> overDrops(request: suspend () -> T): T {
+        for (wait in RETRY_WAITS_MS) {
+            try {
+                return request()
+            } catch (e: IOException) {
+                Log.w("OCChatGpt", "connection dropped (${e.javaClass.simpleName}), trying again in ${wait / 1000} s")
+                delay(wait)
+            }
+        }
+        return request()
     }
 
     /**
      * Asks the plan's model [question] about photos ([jpegs], JPEG bytes). Returns the model's
      * name and its reply, so a test can say which model looked.
      */
-    suspend fun askAboutPhotos(instructions: String, question: String, jpegs: List<ByteArray>): Pair<String, String> {
+    suspend fun askAboutPhotos(instructions: String, question: String, jpegs: List<ByteArray>): Pair<String, String> = overDrops {
         val token = accessToken()
         val model = chooseModel(token, refresh = false)
         val input = JSONArray().put(photosMessage(question, jpegs))
-        return model to client.streamText(token, model, input, instructions)
+        model to client.streamText(token, model, input, instructions)
     }
 
     /**
@@ -222,6 +241,15 @@ class ChatGptAccount private constructor(private val appContext: Context) {
         effort: String? = null,
         /** Hears a summary of the model's thinking as it comes; dropped for a model that won't give one. */
         onThinking: ((String) -> Unit)? = null
+    ): ResponseTurn = overDrops { turnOnce(instructions, input, tools, onDelta, effort, onThinking) }
+
+    private suspend fun turnOnce(
+        instructions: String,
+        input: JSONArray,
+        tools: JSONArray,
+        onDelta: (String) -> Unit,
+        effort: String?,
+        onThinking: ((String) -> Unit)?
     ): ResponseTurn {
         val token = accessToken()
         val model = chooseModel(token, refresh = false)
@@ -235,7 +263,7 @@ class ChatGptAccount private constructor(private val appContext: Context) {
                 // A summary is the extra: drop it first, now and from now on.
                 thinking != null -> {
                     noSummary += model
-                    turn(instructions, input, tools, onDelta, effort, onThinking)
+                    turnOnce(instructions, input, tools, onDelta, effort, onThinking)
                 }
                 asked != null -> {
                     // This model doesn't take a reasoning effort: ask without one, now and from now on.
@@ -325,6 +353,9 @@ class ChatGptAccount private constructor(private val appContext: Context) {
     companion object {
         private const val SIGN_IN_TIMEOUT_MS = 10 * 60 * 1000L
         private const val REVOKE_ATTEMPTS = 3
+
+        /** Waits before each new try of a request whose connection dropped: about a minute in all. */
+        private val RETRY_WAITS_MS = listOf(2_000L, 4_000L, 8_000L, 15_000L, 15_000L, 15_000L)
 
         /**
          * A user message holding [text] and photos, each sent inline at low detail: a small

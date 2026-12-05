@@ -206,6 +206,8 @@ enum class FillMode {
 interface PaneDriver {
     /** Sites to search, in pane order. */
     val siteKeys: List<String>
+    /** Sites that are on but whose page stopped (its page process died), left out of [siteKeys]. */
+    val stoppedSites: List<String> get() = emptyList()
     /** Every site the app knows, on or off. */
     val allSites: List<String>
     /** Turns these sites on and every other one off, as the Sites settings do. */
@@ -959,8 +961,10 @@ class ShoppingSession(
         var shown: BasketResult? = null
         /** True once it filled carts itself. */
         var filled = false
-        /** Sites that showed a login page or asked for an address. */
+        /** Sites whose last search showed a login page or asked for an address. */
         val walls = HashSet<String>()
+        /** Those of [walls] that asked for an address. */
+        val addressWalls = HashSet<String>()
         /** The words each site was searched with in this run. */
         val queries = HashMap<String, MutableSet<String>>()
         /** True once it was told which sites it searched only once. */
@@ -975,6 +979,9 @@ class ShoppingSession(
         val pages = mutableListOf<Pair<String, PageOffers>>()
         /** The first look in a few words, for the progress line while the agent checks. */
         var firstLook: String? = null
+
+        /** Names of the sites that showed a login page. */
+        fun loginWalls(driver: PaneDriver): List<String> = (walls - addressWalls).map(driver::siteName)
     }
 
     /**
@@ -987,7 +994,7 @@ class ShoppingSession(
         if (run.shown != null) return
         val result = FirstLook.result(list, run.pages, driver.siteKeys, lastResult) ?: return
         run.firstLook = result.bestSingleSite?.let { "First look: ${driver.siteName(it.providerKey)} ${formatRupees(it.subtotal)}, not checked yet" }
-        val card = ChatEntry.ResultCard(0, result, run.walls.map(driver::siteName), emptyList(), draft = true)
+        val card = ChatEntry.ResultCard(0, result, run.loginWalls(driver), emptyList(), run.addressWalls.map(driver::siteName), draft = true)
         val at = shownCard?.let { id -> entries.indexOfFirst { it.id == id } } ?: -1
         val old = entries.getOrNull(at) as? ChatEntry.ResultCard
         if (old?.draft == true) {
@@ -1456,13 +1463,24 @@ class ShoppingSession(
 
     private fun lockOf(site: String): Mutex = paneLocks.getOrPut(site) { Mutex() }
 
+    /**
+     * Why the site called [name] can't be searched. A site whose page stopped is on, and its page
+     * comes back by itself, so it isn't called off.
+     */
+    private fun notSearchable(driver: PaneDriver, name: String): String {
+        val stopped = siteKey(driver, driver.stoppedSites, name)
+            ?: return "$name isn't on. Sites on: ${driver.siteKeys.joinToString { driver.siteName(it) }}"
+        return "${driver.siteName(stopped)}'s page stopped working (the phone ran short of memory), so it can't be " +
+            "searched now. It loads again once the app is open on screen. Tell the shopper its prices weren't checked."
+    }
+
     /** search_site: the site's listings for the query, from the cache when fresh. */
     private suspend fun agentSearch(driver: PaneDriver, args: JSONObject, run: AgentRun): String {
         val walls = run.walls
         val name = args.optString("site")
         val query = args.optString("query").trim()
         val key = siteKey(driver, driver.siteKeys, name)
-            ?: return JSONObject().put("error", "$name isn't on. Sites on: ${driver.siteKeys.joinToString { driver.siteName(it) }}").toString()
+            ?: return JSONObject().put("error", notSearchable(driver, name)).toString()
         if (query.isEmpty()) return JSONObject().put("error", "Give the words to search for.").toString()
         run.queries.getOrPut(key) { mutableSetOf() } += query.lowercase()
         val cached = pageCache[cacheKey(key, query)]?.takeIf { System.currentTimeMillis() - it.atMillis < CACHE_MS }?.page
@@ -1473,7 +1491,14 @@ class ShoppingSession(
                 siteActivity[key] = searched(found)
             }
         }
-        if (page?.needsLogin == true || page?.needsLocation == true) walls += key
+        if (page?.needsLogin == true || page?.needsLocation == true) {
+            walls += key
+            if (page?.needsLocation == true) run.addressWalls += key else run.addressWalls -= key
+        } else if (page != null && page.offers.isNotEmpty()) {
+            // Instamart shows its login wall for some searches and results for the next: it wasn't left out.
+            walls -= key
+            run.addressWalls -= key
+        }
         page?.let {
             run.pages += key to it
             updateFirstLook(driver, run)
@@ -1603,7 +1628,7 @@ class ShoppingSession(
         // A second call in the same run changes the card it showed, rather than adding another.
         shownCard?.let { old -> entries.removeAll { it.id == old } }
         shownCard = nextId
-        add { ChatEntry.ResultCard(it, result, run.walls.map(driver::siteName), emptyList()) }
+        add { ChatEntry.ResultCard(it, result, run.loginWalls(driver), emptyList(), run.addressWalls.map(driver::siteName)) }
         val missing = chosen.filter { it.picks.isEmpty() }.map { it.item.name }
         val searchedOnce = driver.siteKeys.filter { key ->
             key !in run.walls && (run.queries[key]?.size ?: 0) == 1 && chosen.any { c -> c.picks.none { it.listing.site == key } }
@@ -3835,6 +3860,8 @@ class ShoppingSession(
         val message = when (e) {
             is SiwcApiException -> e.userMessage
             is ShoppingFormatException -> "ChatGPT's answer couldn't be read. Try again."
+            // A minute of tries already failed: no raw "Software caused connection abort".
+            is java.io.IOException -> "Lost the connection to ChatGPT. Check the phone's internet and send your message again."
             else -> e.message ?: "Something went wrong. Try again."
         }
         val usageLimit = e is SiwcApiException && e.code == SiwcApiException.USAGE_LIMIT_CODE

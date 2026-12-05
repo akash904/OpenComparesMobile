@@ -963,15 +963,16 @@ private fun ResultCard(
         Hint("Prices are for the items; delivery and other charges show in the bill. Nothing is ordered.")
         if (entry.needLogin.isNotEmpty()) {
             Spacer(Modifier.height(4.dp))
-            Hint("${entry.needLogin.joinToString()} asked you to log in, so it was left out. Log in in its pane and search again.")
+            val one = entry.needLogin.size == 1
+            Hint("${namesOf(entry.needLogin)} asked you to log in, so ${if (one) "it was" else "they were"} left out. Log in in ${if (one) "its pane" else "their panes"} and search again.")
         }
         if (entry.needLocation.isNotEmpty()) {
             Spacer(Modifier.height(4.dp))
-            Hint("${entry.needLocation.joinToString()} asked for a delivery address, so it was left out. Use Set up in Your sites, then search again.")
+            Hint("${namesOf(entry.needLocation)} asked for a delivery address, so ${if (entry.needLocation.size == 1) "it was" else "they were"} left out. Use Set up in Your sites, then search again.")
         }
         if (entry.noResults.isNotEmpty()) {
             Spacer(Modifier.height(4.dp))
-            Hint("${entry.noResults.joinToString()} showed no products, so it was left out.")
+            Hint("${namesOf(entry.noResults)} showed no products, so ${if (entry.noResults.size == 1) "it was" else "they were"} left out.")
         }
         Spacer(Modifier.height(4.dp))
         HorizontalDivider()
@@ -1413,6 +1414,10 @@ private fun MessageInput(enabled: Boolean, canSend: Boolean, autoMode: Boolean, 
         }
     }
 }
+
+/** "Zepto", "Zepto and Blinkit", "Zepto, Blinkit and Instamart". */
+private fun namesOf(names: List<String>): String =
+    if (names.size < 2) names.joinToString() else names.dropLast(1).joinToString() + " and " + names.last()
 
 @Composable
 private fun Hint(text: String) {

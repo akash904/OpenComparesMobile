@@ -34,7 +34,8 @@
   var WEIGHT_VOLUME_RE = /\d\s?(?:x\s?\d+(?:\.\d+)?\s?)?(?:g|gm|gms|grams?|kg|kgs|ml|l|ltr|litres?|liters?)\b/i;
   var LOGIN_RE = /\blog ?in\b|\bsign ?in\b/i;
   // Pages that want a delivery address before showing products (Flipkart Minutes).
-  var LOCATION_WALL_RE = /select (a |your )?delivery (address|location)|use my current location|enter (your )?(delivery )?(pincode|location|address)/i;
+  // Amazon Now, out of its area or hours: "Your current location is unserviceable".
+  var LOCATION_WALL_RE = /select (a |your )?delivery (address|location)|use my current location|enter (your )?(delivery )?(pincode|location|address)|location is (currently )?unserviceable/i;
 
   function text(el) {
     var t = (el.innerText !== undefined ? el.innerText : el.textContent) || "";
