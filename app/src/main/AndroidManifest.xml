@@ -43,7 +43,26 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
+            <!-- Share a photo or screenshot of a product, a pack or a shopping list: the chat
+                 looks at it and finds what it shows on the sites. -->
+            <intent-filter android:label="@string/share_photo_label">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
         </activity>
+
+        <!-- Hands the camera app a file in the app's cache to save a photo to, for searching
+             from it. Only that folder (res/xml/file_paths.xml). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.photos"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <!-- "Return to Open Compares" link on the ChatGPT sign-in callback page.
              The scheme is the package name so debug and release builds never clash. -->

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The only folder the app shares with another app: the cache folder the camera saves the
+     shopper's photo to (ShopperPhoto.CAMERA_DIR), for searching from it. -->
+<paths>
+    <cache-path name="camera" path="camera/" />
+</paths>

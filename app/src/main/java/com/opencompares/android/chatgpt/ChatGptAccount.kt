@@ -220,10 +220,16 @@ class ChatGptAccount private constructor(private val appContext: Context) {
      * Asks the plan's model [question] about photos ([jpegs], JPEG bytes). Returns the model's
      * name and its reply, so a test can say which model looked.
      */
-    suspend fun askAboutPhotos(instructions: String, question: String, jpegs: List<ByteArray>): Pair<String, String> = overDrops {
+    suspend fun askAboutPhotos(
+        instructions: String,
+        question: String,
+        jpegs: List<ByteArray>,
+        /** "low" for a small crop; "high" to read small print, as on a pack or a handwritten list. */
+        detail: String = "low"
+    ): Pair<String, String> = overDrops {
         val token = accessToken()
         val model = chooseModel(token, refresh = false)
-        val input = JSONArray().put(photosMessage(question, jpegs))
+        val input = JSONArray().put(photosMessage(question, jpegs, detail))
         model to client.streamText(token, model, input, instructions)
     }
 
@@ -358,17 +364,17 @@ class ChatGptAccount private constructor(private val appContext: Context) {
         private val RETRY_WAITS_MS = listOf(2_000L, 4_000L, 8_000L, 15_000L, 15_000L, 15_000L)
 
         /**
-         * A user message holding [text] and photos, each sent inline at low detail: a small
-         * crop is enough to tell a grip sole or a pack size, and costs the plan little.
+         * A user message holding [text] and photos, each sent inline, at low detail unless asked:
+         * a small crop is enough to tell a grip sole or a pack size, and costs the plan little.
          */
-        fun photosMessage(text: String, jpegs: List<ByteArray>): JSONObject {
+        fun photosMessage(text: String, jpegs: List<ByteArray>, detail: String = "low"): JSONObject {
             val content = JSONArray().put(JSONObject().put("type", "input_text").put("text", text))
             jpegs.forEach { jpeg ->
                 content.put(
                     JSONObject()
                         .put("type", "input_image")
                         .put("image_url", "data:image/jpeg;base64," + Base64.encodeToString(jpeg, Base64.NO_WRAP))
-                        .put("detail", "low")
+                        .put("detail", detail)
                 )
             }
             return JSONObject().put("role", "user").put("content", content)

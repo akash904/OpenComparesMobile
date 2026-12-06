@@ -1,6 +1,19 @@
 package com.opencompares.android.ui
 
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateContentSize
+import androidx.compose.material.icons.filled.AddAPhoto
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.FileProvider
+import com.opencompares.android.shopping.ShopperPhoto
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.platform.LocalFocusManager
@@ -131,6 +144,8 @@ fun ShoppingChat(
     onEmptyCarts: (List<String>) -> Unit,
     cartCount: (String) -> Int?,
     onSend: (String) -> Unit,
+    /** Searches from a photo (taken or chosen), with the shopper's note, which may be empty. */
+    onSendPhoto: (Uri, String) -> Unit,
     /** Auto mode: each changed list goes straight on to filled carts and real totals. */
     autoMode: Boolean,
     autoEmptyFirst: Boolean,
@@ -304,7 +319,7 @@ fun ShoppingChat(
                 }
                 items(session.entries.drop(1), key = { it.id }) { entry ->
                     when (entry) {
-                        is ChatEntry.FromUser -> Bubble(entry.text, fromUser = true)
+                        is ChatEntry.FromUser -> Bubble(entry.text, fromUser = true, photo = entry.photo)
                         is ChatEntry.FromAssistant ->
                             if (entry.usageLimit) UsageLimitCard() else Bubble(entry.text, fromUser = false, isError = entry.isError)
                         is ChatEntry.ListCard -> ListCard(entry.items, entry.diff, entry.full)
@@ -447,7 +462,7 @@ fun ShoppingChat(
             // Auto mode is set in the menu or the fill dialog; it shows here only while it is on,
             // because then sending does more than usual.
             if (autoMode) AutoModeOnRow(autoEmptyFirst, onTurnOff = { onAutoMode(false, autoEmptyFirst) })
-            MessageInput(enabled = signedIn, canSend = work == ShoppingWork.Idle, autoMode = autoMode, onSend = onSend)
+            MessageInput(enabled = signedIn, canSend = work == ShoppingWork.Idle, autoMode = autoMode, onSend = onSend, onSendPhoto = onSendPhoto)
             // OpenAI asks for this near the message box while the ChatGPT plan pays for requests.
             if (signedIn) {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -529,17 +544,15 @@ private fun ChoiceRow(selected: Boolean, title: String, detail: String, onClick:
 }
 
 @Composable
-private fun Bubble(text: String, fromUser: Boolean, isError: Boolean = false) {
+private fun Bubble(text: String, fromUser: Boolean, isError: Boolean = false, photo: Boolean = false) {
+    val color = when {
+        isError -> MaterialTheme.colorScheme.onErrorContainer
+        fromUser -> MaterialTheme.colorScheme.onPrimaryContainer
+        else -> MaterialTheme.colorScheme.onSurface
+    }
     Box(Modifier.fillMaxWidth(), contentAlignment = if (fromUser) Alignment.CenterEnd else Alignment.CenterStart) {
-        Text(
-            text,
-            style = MaterialTheme.typography.bodyMedium,
-            color = when {
-                isError -> MaterialTheme.colorScheme.onErrorContainer
-                fromUser -> MaterialTheme.colorScheme.onPrimaryContainer
-                else -> MaterialTheme.colorScheme.onSurface
-            },
-            modifier = Modifier
+        Row(
+            Modifier
                 .widthIn(max = 320.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .background(
@@ -549,8 +562,16 @@ private fun Bubble(text: String, fromUser: Boolean, isError: Boolean = false) {
                         else -> MaterialTheme.colorScheme.surfaceVariant
                     }
                 )
-                .padding(horizontal = 12.dp, vertical = 8.dp)
-        )
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // A message sent with a photo: the photo itself isn't kept, so a mark says one went.
+            if (photo) {
+                Icon(Icons.Filled.PhotoCamera, contentDescription = "With a photo", tint = color, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+            }
+            Text(text, style = MaterialTheme.typography.bodyMedium, color = color)
+        }
     }
 }
 
@@ -1385,32 +1406,107 @@ private fun OptionRow(
  * keyboard keeps its room; only sending waits until [canSend].
  */
 @Composable
-private fun MessageInput(enabled: Boolean, canSend: Boolean, autoMode: Boolean, onSend: (String) -> Unit) {
+private fun MessageInput(
+    enabled: Boolean,
+    canSend: Boolean,
+    autoMode: Boolean,
+    onSend: (String) -> Unit,
+    onSendPhoto: (Uri, String) -> Unit
+) {
     var text by rememberSaveable { mutableStateOf("") }
+    // A photo to search from, waiting for Send so the shopper can add a note to it.
+    var photo by rememberSaveable { mutableStateOf<Uri?>(null) }
+    // Where the camera app was asked to save the photo it takes.
+    var cameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var photoMenu by remember { mutableStateOf(false) }
+    val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = LocalFocusManager.current
+    val choose = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> if (uri != null) photo = uri }
+    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken -> if (taken) photo = cameraUri }
     val send = {
-        if (canSend && text.isNotBlank()) {
-            onSend(text)
+        val attached = photo
+        if (canSend && (attached != null || text.isNotBlank())) {
+            if (attached != null) onSendPhoto(attached, text.trim()) else onSend(text)
             text = ""
+            photo = null
             // The run's progress and the sites' pictures need the room the keyboard takes.
             keyboard?.hide()
             focus.clearFocus()
         }
     }
-    Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        OutlinedTextField(
-            value = text,
-            onValueChange = { text = it },
-            modifier = Modifier.weight(1f),
-            placeholder = { Text(if (autoMode) "Your list, to fill carts with" else "What do you want to buy?") },
-            enabled = enabled,
-            maxLines = 4,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-            keyboardActions = KeyboardActions(onSend = { send() })
-        )
-        IconButton(onClick = send, enabled = enabled && canSend && text.isNotBlank()) {
-            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+    Column(Modifier.fillMaxWidth()) {
+        photo?.let { attached ->
+            Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                AsyncImage(
+                    model = attached,
+                    contentDescription = "The photo to search from",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(56.dp).clip(RoundedCornerShape(8.dp))
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "Send to find what's in it. Add a note if you like (\"cheapest\", \"only the 1 kg one\").",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = { photo = null }) {
+                    Icon(Icons.Filled.Close, contentDescription = "Remove the photo")
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box {
+                IconButton(onClick = { photoMenu = true }, enabled = enabled) {
+                    Icon(Icons.Filled.AddAPhoto, contentDescription = "Search from a photo")
+                }
+                DropdownMenu(expanded = photoMenu, onDismissRequest = { photoMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Take a photo") },
+                        leadingIcon = { Icon(Icons.Filled.PhotoCamera, contentDescription = null) },
+                        onClick = {
+                            photoMenu = false
+                            val uri = FileProvider.getUriForFile(context, context.packageName + ".photos", ShopperPhoto.newCameraFile(context))
+                            cameraUri = uri
+                            try {
+                                takePhoto.launch(uri)
+                            } catch (e: android.content.ActivityNotFoundException) {
+                                Toast.makeText(context, "No camera app to take a photo with", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Choose a photo") },
+                        leadingIcon = { Icon(Icons.Filled.PhotoLibrary, contentDescription = null) },
+                        onClick = {
+                            photoMenu = false
+                            choose.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                modifier = Modifier.weight(1f),
+                placeholder = {
+                    Text(
+                        when {
+                            photo != null -> "Add a note (optional)"
+                            autoMode -> "Your list, to fill carts with"
+                            else -> "What do you want to buy?"
+                        }
+                    )
+                },
+                enabled = enabled,
+                maxLines = 4,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { send() })
+            )
+            IconButton(onClick = send, enabled = enabled && canSend && (text.isNotBlank() || photo != null)) {
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+            }
         }
     }
 }

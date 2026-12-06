@@ -367,6 +367,23 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
         return true
     }
 
+    /**
+     * Searches from a photo: the assistant looks at it, says what it shows and finds that on
+     * the sites. [fresh] for a photo shared from another app. [onUnreadable] when the photo
+     * can't be opened.
+     */
+    fun sendPhoto(store: PaneWebViewStore, uri: android.net.Uri, note: String, fresh: Boolean = false, onUnreadable: () -> Unit = {}) {
+        viewModelScope.launch {
+            val jpeg = withContext(Dispatchers.IO) { com.opencompares.android.shopping.ShopperPhoto.read(getApplication(), uri) }
+            if (jpeg == null) {
+                onUnreadable()
+                return@launch
+            }
+            fullScreenPane = null
+            shopping.sendPhoto(jpeg, note, paneDriver(store), if (autoMode) AutoRun(autoEmptyFirst) else null, fresh)
+        }
+    }
+
     /** Searches every visible pane for each item on the shopping list. */
     fun findBestPrices(store: PaneWebViewStore) {
         // Every pane must be on screen (under the chat) to load and render its results.

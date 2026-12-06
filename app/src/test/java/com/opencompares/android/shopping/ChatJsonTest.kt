@@ -43,6 +43,7 @@ class ChatJsonTest {
     fun messagesAndListCardsComeBackTheSame() {
         val entries = listOf(
             ChatEntry.FromUser(1, "palak paneer for 6"),
+            ChatEntry.FromUser(12, "Find what's in this photo", photo = true),
             ChatEntry.FromAssistant(2, "Here's a list", suggestions = listOf("Search now"), isError = false),
             ChatEntry.FromAssistant(3, "Limit", isError = true, usageLimit = true),
             ChatEntry.ListCard(

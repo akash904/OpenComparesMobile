@@ -15,7 +15,7 @@ object ChatJson {
     // Entries
 
     fun entry(e: ChatEntry): JSONObject = when (e) {
-        is ChatEntry.FromUser -> obj("user", e.id).put("text", e.text)
+        is ChatEntry.FromUser -> obj("user", e.id).put("text", e.text).apply { if (e.photo) put("photo", true) }
         is ChatEntry.FromAssistant -> obj("assistant", e.id).put("text", e.text)
             .put("isError", e.isError).put("suggestions", JSONArray(e.suggestions)).put("usageLimit", e.usageLimit)
         is ChatEntry.ListCard -> obj("list", e.id).put("items", arr(e.items, ::item))
@@ -44,7 +44,7 @@ object ChatJson {
     fun entry(o: JSONObject): ChatEntry? = runCatching {
         val id = o.getLong("id")
         when (o.getString("type")) {
-            "user" -> ChatEntry.FromUser(id, o.getString("text"))
+            "user" -> ChatEntry.FromUser(id, o.getString("text"), o.optBoolean("photo"))
             "assistant" -> ChatEntry.FromAssistant(
                 id, o.getString("text"), o.optBoolean("isError"), strings(o.optJSONArray("suggestions")), o.optBoolean("usageLimit")
             )

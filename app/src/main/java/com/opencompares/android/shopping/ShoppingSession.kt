@@ -59,7 +59,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 sealed interface ChatEntry {
     val id: Long
 
-    data class FromUser(override val id: Long, val text: String) : ChatEntry
+    data class FromUser(
+        override val id: Long,
+        val text: String,
+        /** The shopper sent a photo with it, to search from; the photo itself isn't kept. */
+        val photo: Boolean = false
+    ) : ChatEntry
     data class FromAssistant(
         override val id: Long,
         val text: String,
@@ -639,6 +644,65 @@ class ShoppingSession(
             }
             siteName != null && !siteOn -> append("$siteName is not one of my sites that are on, so its page wasn't read.\n")
             shared.url != null -> append("Its page couldn't be read.\n")
+        }
+    }
+
+    /**
+     * A photo the shopper sent to search from ([jpeg]), with their [note] if they wrote one:
+     * ChatGPT looks at it first and the chat says what it saw (products, or a list's items),
+     * then the assistant finds those on the sites as if the shopper had typed them. [fresh] is
+     * for a photo shared from another app, which starts a new chat as a shared product does.
+     */
+    fun sendPhoto(jpeg: ByteArray, note: String, driver: PaneDriver, auto: AutoRun? = null, fresh: Boolean = false) {
+        if (work != ShoppingWork.Idle) return
+        val said = note.trim()
+        if (fresh && list.isNotEmpty() && System.currentTimeMillis() - lastAskedAt > SHARE_JOINS_MS) reset()
+        lastAskedAt = System.currentTimeMillis()
+        takenOff = emptyList()
+        add { ChatEntry.FromUser(it, said.ifEmpty { "Find what's in this photo" }, photo = true) }
+        work = ShoppingWork.Acting("Looking at your photo…")
+        job = scope.launch {
+            try {
+                val (_, answer) = chatGpt.askAboutPhotos(
+                    ShopperPhoto.LOOK_INSTRUCTIONS, ShopperPhoto.question(said), listOf(jpeg), detail = "high"
+                )
+                if (debugLog) Log.d(TAG, "photo: ${answer.take(600)}")
+                val seen = ShopperPhoto.parse(answer)
+                if (seen.items.isEmpty()) {
+                    add {
+                        ChatEntry.FromAssistant(
+                            it,
+                            "I couldn't find anything to buy in your photo" + (seen.otherwise?.let { w -> " (it looks like ${w.trimEnd('.')})" } ?: "") +
+                                ". Try a closer photo of the pack or label, or type what you want."
+                        )
+                    }
+                    return@launch
+                }
+                add { ChatEntry.FromAssistant(it, "In your photo: " + seen.items.joinToString("; ") { item -> shortName(item, 80) }) }
+                work = ShoppingWork.Thinking
+                answer(photoMessage(seen.items, said), driver, auto)
+            } catch (e: CancellationException) {
+                sayStopped(coroutineContext[Job])
+                throw e
+            } catch (e: Exception) {
+                fail(e)
+            } finally {
+                work = ShoppingWork.Idle
+            }
+        }
+    }
+
+    /** What the assistant is told about the shopper's photo: what was seen in it, and their note. */
+    private fun photoMessage(items: List<String>, note: String): String = buildString {
+        append("I sent a photo. Looking at it, it shows:\n")
+        items.forEach { append("- ").append(it).append("\n") }
+        if (note.isNotEmpty()) {
+            append("My note with the photo: \"").append(note).append("\"")
+        } else {
+            append(
+                if (items.size == 1) "Find this product (same brand, variant and size when the photo shows them) on my sites and tell me where it costs least."
+                else "Put these on my list (same brands and sizes when the photo shows them) and find where they cost least."
+            )
         }
     }
 

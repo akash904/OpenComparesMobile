@@ -398,7 +398,15 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
         val share = ShareInbox.take() ?: return@LaunchedEffect
         viewModel.exitFullscreen()
         showChat = true
-        if (!viewModel.compareShared(store, share.text, share.subject)) {
+        val image = share.image
+        // A photo shared with a product's link (as some shopping apps send) is read from the
+        // link's page; a photo alone is looked at.
+        val withLink = image != null && com.opencompares.android.shopping.SharedProduct.parse(share.text, share.subject)?.url != null
+        if (image != null && !withLink) {
+            viewModel.sendPhoto(store, image, note = share.text.orEmpty().trim(), fresh = true) {
+                Toast.makeText(context, "Couldn't open the shared photo", Toast.LENGTH_SHORT).show()
+            }
+        } else if (!viewModel.compareShared(store, share.text, share.subject)) {
             Toast.makeText(context, "No product or link in what was shared", Toast.LENGTH_SHORT).show()
         }
     }
@@ -761,6 +769,11 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                     onEmptyCarts = { keys -> emptyChoice = keys },
                     cartCount = { key -> viewModel.siteStatus[key]?.cartCount },
                     onSend = { text -> viewModel.sendShopping(store, text) },
+                    onSendPhoto = { uri, note ->
+                        viewModel.sendPhoto(store, uri, note) {
+                            Toast.makeText(context, "Couldn't open that photo", Toast.LENGTH_SHORT).show()
+                        }
+                    },
                     autoMode = viewModel.autoMode,
                     autoEmptyFirst = viewModel.autoEmptyFirst,
                     onAutoMode = viewModel::setAutoMode,
