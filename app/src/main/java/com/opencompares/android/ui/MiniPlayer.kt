@@ -105,8 +105,10 @@ internal fun MiniPlayer(
         val windowHeight = width / phoneShape + CAPTION_HEIGHT
         val maxX = with(density) { (maxWidth - width - EDGE * 2).toPx() }.coerceAtLeast(0f)
         val maxY = with(density) { (maxHeight - windowHeight - EDGE * 2).toPx() }.coerceAtLeast(0f)
-        // Measured from the bottom, so it stays put over the message box when the keyboard opens.
-        val defaultLift = with(density) { ABOVE_INPUT.toPx() }
+        // At first in the top corner, over older messages: the newest ones, the run's progress
+        // and the message box are at the bottom. Once dragged, measured from the bottom, so it
+        // stays put over the message box when the keyboard opens.
+        val defaultLift = maxY
         val lift = (place.lift ?: defaultLift).coerceIn(0f, maxY)
         var dragX by remember { mutableStateOf<Float?>(null) }
         val x = dragX ?: if (place.onRight) maxX else 0f
@@ -220,7 +222,7 @@ internal class MiniPlace {
 
     var onRight by mutableStateOf(true)
 
-    /** Pixels from the bottom of its room to the window; null for just above the message box. */
+    /** Pixels from the bottom of its room to the window; null for the top of the chat. */
     var lift by mutableStateOf<Float?>(null)
 }
 
@@ -290,9 +292,8 @@ private const val MAX_SHAPE = 0.75f
 /** The caption under the picture: the site's name and step, between the arrows. */
 private val CAPTION_HEIGHT = 46.dp
 
-/** The gap to the chat's edges, and the room left for the message box under it at first. */
+/** The gap to the chat's edges. */
 private val EDGE = 8.dp
-private val ABOVE_INPUT = 64.dp
 
 /** The picture is taken this many times the window's width, so it stays sharp. */
 private const val PICTURE_SHARPNESS = 2f
