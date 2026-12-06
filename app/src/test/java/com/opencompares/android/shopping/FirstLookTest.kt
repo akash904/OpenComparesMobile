@@ -86,6 +86,53 @@ class FirstLookTest {
     }
 
     @Test
+    fun withNoSizeAskedForTheUsualPackIsPickedNotTheSmallest() {
+        // As on the phone: "Milk" took a ₹10 cup of 115 ml over every site's 500 ml pouch.
+        val milk = WantedItem("Milk", "milk", null, 1, id = 4)
+        val result = FirstLook.result(
+            listOf(milk),
+            listOf(
+                page("blinkit", offer("Mother Dairy Toned Milk", 28.0, "500 ml"), offer("Amul Gold Milk", 68.0, "1 l")),
+                page("zepto", offer("Mother Dairy FIT Life Double Toned Milk", 10.0, "115 ml"), offer("Amul Taaza Toned Milk", 29.0, "500 ml")),
+                page("instamart", offer("Nandini Toned Milk", 27.0, "500 ml"))
+            ),
+            listOf("blinkit", "zepto", "instamart")
+        )!!
+        val picks = result.items.single().options
+        assertEquals(listOf("instamart", "blinkit", "zepto"), picks.map { it.providerKey })
+        assertTrue(picks.all { it.offer.quantity == Quantity.parse("500 ml") })
+    }
+
+    @Test
+    fun anOddPackLeavesTheUsualSize() {
+        // Dried apples matched "Apples" by name; the fresh kilo bags are the usual pack.
+        val apples = WantedItem("Apples", "apples", null, 1, id = 5)
+        val result = FirstLook.result(
+            listOf(apples),
+            listOf(
+                page("flipkart", offer("Kashmiri Dried Apples (Pack of 2)", 323.0, "125 g")),
+                page("blinkit", offer("Shimla Apples", 180.0, "1 kg")),
+                page("zepto", offer("Royal Gala Apples", 190.0, "1 kg"))
+            ),
+            listOf("flipkart", "blinkit", "zepto")
+        )!!
+        assertEquals(listOf("blinkit", "zepto"), result.items.single().options.map { it.providerKey })
+    }
+
+    @Test
+    fun theUsualSize() {
+        fun sized(vararg q: String) = q.map { offer("x", 1.0, it) }
+        assertEquals(Quantity.parse("500 ml"), FirstLook.usualSize(sized("115 ml", "500 ml", "500 ml", "1 l")))
+        // Near sizes count as one: 450 g and 500 g.
+        assertEquals(Quantity.parse("500 g"), FirstLook.usualSize(sized("450 g", "500 g", "2 kg")))
+        // None more common: the middle one.
+        assertEquals(Quantity.parse("1 kg"), FirstLook.usualSize(sized("250 g", "1 kg", "5 kg")))
+        // Most say pieces: a stray gram listing doesn't decide.
+        assertEquals(Quantity.parse("6 pc"), FirstLook.usualSize(sized("6 pc", "6 pc", "12 pc", "250 g")))
+        assertNull(FirstLook.usualSize(listOf(offer("x", 1.0, null))))
+    }
+
+    @Test
     fun nothingMatchingMeansNoFirstLook() {
         assertNull(FirstLook.result(listOf(sugar), listOf(page("blinkit", offer("Rock Salt", 40.0, "1 kg"))), listOf("blinkit")))
         assertNull(FirstLook.result(emptyList(), emptyList(), listOf("blinkit")))
