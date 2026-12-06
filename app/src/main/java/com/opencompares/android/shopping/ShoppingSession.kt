@@ -2483,10 +2483,15 @@ class ShoppingSession(
         if (nothingToAsk || (auto && checked.none { it.takeOut.isNotEmpty() })) return checked to CartDecision(emptySet(), emptySet())
         val waiting = CompletableDeferred<CartDecision?>()
         cartQuestion = CartQuestion(checked, waiting)
+        // The run's notification and the chat say it waits for the shopper, not "Changing carts":
+        // with the app out of sight, that is the only sign the dialog is up.
+        val was = work
+        work = ShoppingWork.Acting(CART_QUESTION_WAIT)
         val answer = try {
             withTimeoutOrNull(FILL_WAIT_MS) { waiting.await() }
         } finally {
             cartQuestion = null
+            if (work == ShoppingWork.Acting(CART_QUESTION_WAIT)) work = was
         }
         return answer?.let { checked to it }
     }
@@ -3956,6 +3961,8 @@ class ShoppingSession(
         private const val SHOPPER_SAYS = "\n\nShopper: "
         /** How long fill_carts waits for the shopper to choose the carts before taking it as no. */
         private const val FILL_WAIT_MS = 10 * 60_000L
+        /** What the run says while the dialog before the carts change waits for the shopper. */
+        private const val CART_QUESTION_WAIT = "Waiting for you to choose what changes in your carts…"
         /** An app message the agent hears of is cut to this. */
         private const val EVENT_CHARS = 400
         /** Photos one look_at shows at most, and one message's run in all: each costs plan usage. */
