@@ -1140,11 +1140,12 @@ private fun Headline(
             val reason = recommended?.reason?.takeIf { it.isNotEmpty() }
                 ?: "The cheapest site with everything on your list.".takeIf { pick == result.bestSingleSite }
             reason?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            // When the suggestion isn't the cheapest, the cheaper one shows, so the reason can be weighed.
+            // When the suggestion isn't the cheapest by item prices (it may be once charges count),
+            // the cheaper one shows, so the reason can be weighed.
             val cheaper = result.bestSingleSite?.takeIf { it.providerKey != pick.providerKey && it.subtotal < pick.subtotal - 0.005 }
             cheaper?.let {
                 Text(
-                    "Cheapest: ${siteName(it.providerKey)}, ${formatRupees(it.subtotal)}",
+                    "Lowest item prices: ${siteName(it.providerKey)}, ${formatRupees(it.subtotal)}",
                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
                 )
             }

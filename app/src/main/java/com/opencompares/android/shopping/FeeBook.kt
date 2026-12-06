@@ -282,6 +282,34 @@ object PlanCalculator {
     fun describe(plan: BuyPlan, siteName: (String) -> String): String =
         plan.parts.joinToString(" + ") { p -> siteName(p.providerKey) + " (" + p.lines.joinToString { it.first.name.lowercase(Locale.ROOT) } + ")" }
 
+    /**
+     * A site to recommend instead of [result]'s recommended one, once charges are counted: it
+     * has everything, comes to more than [MIN_SWITCH_SAVING] less than the recommended site with
+     * both sites' charges from recent bills, and its picks are no less confirmed. Returns that
+     * site's plan and the recommended site's; null when the recommendation stands, is to split,
+     * or either site's charges aren't known. [plans] are [plans] for [result]; [avoid] are sites
+     * never switched to, such as ones that asked the shopper to log in. Of sites that come to
+     * the same, the one whose charges come from the newest bill.
+     */
+    fun cheaperThanRecommended(result: BasketResult, plans: List<BuyPlan>, avoid: Set<String> = emptySet()): Pair<BuyPlan, BuyPlan>? {
+        val recommended = result.recommended?.providerKey ?: return null
+        val whole = plans.filter { !it.split && it.missing.isEmpty() && it.feesKnown }
+        val current = whole.firstOrNull { it.parts.single().providerKey == recommended } ?: return null
+        // Items whose pick on a site still has something the shopper needs unconfirmed.
+        fun unsure(site: String) = result.items.count { plan -> plan.options.any { it.providerKey == site && !it.unconfirmed.isNullOrBlank() } }
+        val limit = unsure(recommended)
+        val candidates = whole.filter { p ->
+            val site = p.parts.single().providerKey
+            p !== current && site !in avoid && unsure(site) <= limit
+        }
+        val lowest = candidates.minOfOrNull { it.total } ?: return null
+        val better = candidates.filter { it.total < lowest + 0.5 }.maxBy { it.parts.single().fees?.fromMillis ?: 0L }
+        return if (better.total < current.total - MIN_SWITCH_SAVING) better to current else null
+    }
+
+    /** Below this, a site cheaper with charges isn't worth leading the card with instead of the agent's pick. */
+    const val MIN_SWITCH_SAVING = 2.0
+
     private const val MAX_SITES = 6
     private const val MAX_ROUNDS = 4
 }

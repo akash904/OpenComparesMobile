@@ -151,7 +151,9 @@ object ShoppingAgent {
           confirm for it, or "" when nothing is left to check.
         - recommend is the one site to order from, or "" to split the order, with the reason in a few words.
           Prefer the cheapest site whose picks have everything confirmed; when a cheaper site has unconfirmed
-          picks, say so in the reason.
+          picks, say so in the reason. The app counts each site's charges from recent bills: when another site
+          comes to less with them, the card recommends that site instead and show_results tells you, unless
+          shopper_chose is true because the shopper asked for your site.
         - After show_results, reply in 1 or 2 short sentences: the same site as recommend and the one thing worth
           knowing (a cheaper site's catch, something unconfirmed). The prices card under your reply already shows
           every price, pick and site, so don't repeat them. Plain text, no markdown. Refer to products by name, not
@@ -314,7 +316,11 @@ object ShoppingAgent {
             "items" to JSONObject().put("type", "array").put("items", item),
             "recommend" to schema(
                 "site" to string("The one site to order from, by name, or empty to split the order"),
-                "reason" to string("Why, in a few words, naming a cheaper site with unconfirmed picks if there is one")
+                "reason" to string("Why, in a few words, naming a cheaper site with unconfirmed picks if there is one"),
+                "shopper_chose" to JSONObject().put("type", "boolean").put(
+                    "description",
+                    "True only when the shopper asked to buy from this site; otherwise the app may recommend a site that is cheaper once charges are counted"
+                )
             )
         )
     }

@@ -1699,7 +1699,28 @@ class ShoppingSession(
         val (chosen, next) = ShoppingAgent.parseResults(args, book, list, nextItemId)
         nextItemId = next
         val recommended = ShoppingAgent.parseRecommendation(args, chosen) { siteKey(driver, driver.siteKeys, it) }
-        val result = ShoppingAgent.result(chosen, driver.siteKeys, recommended)
+        val asked = ShoppingAgent.result(chosen, driver.siteKeys, recommended)
+        // The agent recommends by item prices; charges from recent bills can make another site
+        // cheaper. The card then leads with that site, as the reply will, unless the shopper
+        // chose the site.
+        val shopperChose = args.optJSONObject("recommend")?.optBoolean("shopper_chose") == true
+        val switched = if (shopperChose) null else PlanCalculator.cheaperThanRecommended(asked, plansFor(asked), avoid = run.walls.toSet())
+        val result = switched?.let { (better, was) ->
+            ShoppingAgent.result(
+                chosen, driver.siteKeys,
+                Recommendation(
+                    better.parts.single().providerKey,
+                    "Cheapest with charges: about ${formatRupees(better.total)}, against about ${formatRupees(was.total)} on ${driver.siteName(was.parts.single().providerKey)}."
+                )
+            )
+        } ?: asked
+        val switchNote = switched?.let { (better, was) ->
+            val to = driver.siteName(better.parts.single().providerKey)
+            val from = driver.siteName(was.parts.single().providerKey)
+            " Counting charges from recent bills, $to comes to about ${formatRupees(better.total)} and $from to about ${formatRupees(was.total)}, " +
+                "so the card recommends $to instead of $from. Recommend $to in your reply. Only if the shopper asked to buy from $from, " +
+                "call show_results again with shopper_chose true."
+        } ?: ""
         list = chosen.map { it.item }
         lastResult = result
         run.shown = result
@@ -1720,7 +1741,7 @@ class ShoppingSession(
         return "Shown to the shopper as a prices card: ${chosen.size} item${if (chosen.size == 1) "" else "s"}" +
             (if (missing.isEmpty()) "" else ", nothing picked for ${missing.joinToString()}") +
             (if (recommended == null) ", with no recommendation" else "") +
-            "." + nudge + withCharges(driver, result) + " Otherwise reply to the shopper. Call show_results again only if the choice changes."
+            "." + switchNote + nudge + withCharges(driver, result) + " Otherwise reply to the shopper. Call show_results again only if the choice changes."
     }
 
     /**

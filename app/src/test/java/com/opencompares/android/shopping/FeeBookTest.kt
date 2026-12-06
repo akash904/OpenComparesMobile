@@ -137,6 +137,69 @@ class FeeBookTest {
         assertTrue(plans.first().split)
     }
 
+    // Tata salt at ₹31 on three sites: the same shelf price, different charges.
+    private val salt = WantedItem("Tata salt", "tata salt", "1 kg", 1, id = 3)
+
+    private fun saltResult(recommend: String, zeptoUnsure: String? = null) = BasketResult(
+        listOf(
+            ItemPlan(
+                salt,
+                listOf(
+                    ItemOption("amazon_now", offer("Tata Salt", 31.0), 1),
+                    ItemOption("blinkit", offer("Tata Salt", 31.0), 1),
+                    ItemOption("zepto", offer("Tata Salt", 31.0), 1, unconfirmed = zeptoUnsure)
+                ),
+                null
+            )
+        ),
+        listOf("amazon_now", "blinkit", "zepto"),
+        Recommendation(recommend, "Same shelf price")
+    )
+
+    private val saltFees = book(
+        "amazon_now" to bill(31.0, "Delivery fee" to 30.0),
+        "blinkit" to bill(31.0, "Delivery charge" to 25.0, "Handling charge" to 11.0),
+        "zepto" to bill(31.0, "Handling Fee" to 13.0)
+    )
+
+    private fun saltSwitch(result: BasketResult) =
+        PlanCalculator.cheaperThanRecommended(result, PlanCalculator.plans(result) { site, goods -> saltFees.estimate(site, goods, now) })
+
+    @Test
+    fun aSiteCheaperWithChargesTakesTheRecommendation() {
+        val (better, was) = saltSwitch(saltResult("amazon_now"))!!
+        assertEquals("zepto", better.parts.single().providerKey)
+        assertEquals(44.0, better.total, 0.001)
+        assertEquals("amazon_now", was.parts.single().providerKey)
+        assertEquals(61.0, was.total, 0.001)
+    }
+
+    @Test
+    fun theRecommendationStandsWhenItIsCheapestOrTheCheaperPicksAreUnconfirmed() {
+        assertNull(saltSwitch(saltResult("zepto")))
+        // Zepto's salt isn't confirmed iodised: Blinkit (₹67) isn't cheaper than Amazon Now (₹61).
+        assertNull(saltSwitch(saltResult("amazon_now", zeptoUnsure = "iodised")))
+        // Zepto asked to log in this time: Blinkit isn't cheaper than Amazon Now either.
+        val asked = saltResult("amazon_now")
+        assertNull(PlanCalculator.cheaperThanRecommended(asked, PlanCalculator.plans(asked) { site, goods -> saltFees.estimate(site, goods, now) }, avoid = setOf("zepto")))
+        // Charges unknown: nothing to go by.
+        val result = saltResult("amazon_now")
+        assertNull(PlanCalculator.cheaperThanRecommended(result, PlanCalculator.plans(result) { _, _ -> null }))
+    }
+
+    @Test
+    fun ofSitesThatComeToTheSameTheNewestBillWins() {
+        // Blinkit and Zepto both come to ₹44; Zepto's bill is the newer one.
+        val fees = book(
+            "amazon_now" to bill(31.0, "Delivery fee" to 30.0),
+            "blinkit" to bill(31.0, "Handling charge" to 13.0),
+            "zepto" to bill(31.0, "Handling Fee" to 13.0)
+        )
+        val result = saltResult("amazon_now")
+        val (better, _) = PlanCalculator.cheaperThanRecommended(result, PlanCalculator.plans(result) { site, goods -> fees.estimate(site, goods, now) })!!
+        assertEquals("zepto", better.parts.single().providerKey)
+    }
+
     @Test
     fun topUpMovesAreItemsBoughtElsewhereThatTheSiteSells() {
         val split = PlanCalculator.plans(result()) { _, _ -> null }.first { it.split }
