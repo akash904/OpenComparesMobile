@@ -14,8 +14,8 @@ android {
         applicationId = "com.opencompares.android"
         minSdk = 24
         targetSdk = 36
-        versionCode = 13
-        versionName = "1.7.4"
+        versionCode = 14
+        versionName = "1.7.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
