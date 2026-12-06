@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
@@ -39,9 +40,11 @@ class ShoppingRunService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            Log.i(TAG, "Stop pressed in the run's notification")
             stopRequests.tryEmit(Unit)
             return START_NOT_STICKY
         }
+        makeChannel()
         val notification = build(status.value)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
@@ -70,15 +73,25 @@ class ShoppingRunService : Service() {
         super.onDestroy()
     }
 
-    private fun build(text: String): Notification {
+    /**
+     * The runs' channel. Samsung hides a silent (low importance) notification's buttons, Stop
+     * among them, so it is a default one that makes no sound and doesn't vibrate. A channel's
+     * importance can't be raised once made, so the old silent one is replaced.
+     */
+    private fun makeChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "Shopping runs", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "Shows what the app is doing while it searches sites and fills carts."
-                }
-            )
-        }
+        manager.deleteNotificationChannel(OLD_CHANNEL_ID)
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "Shopping runs", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "Shows what the app is doing while it searches sites and fills carts, with a Stop button."
+                setSound(null, null)
+                enableVibration(false)
+            }
+        )
+    }
+
+    private fun build(text: String): Notification {
         val openApp = PendingIntent.getActivity(
             this, 0,
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -102,7 +115,9 @@ class ShoppingRunService : Service() {
             .setContentText(firstLine)
             .setStyle(Notification.BigTextStyle().bigText(text.ifEmpty { "Working…" }))
             .setContentIntent(openApp)
-            .addAction(Notification.Action.Builder(null, "Stop", stop).build())
+            .addAction(
+                Notification.Action.Builder(Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel), "Stop", stop).build()
+            )
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build()
@@ -110,7 +125,9 @@ class ShoppingRunService : Service() {
 
     companion object {
         private const val TAG = "OCShop"
-        private const val CHANNEL_ID = "shopping_run"
+        private const val CHANNEL_ID = "shopping_run_alert"
+        /** The first, silent channel, whose notifications Samsung shows without their Stop button. */
+        private const val OLD_CHANNEL_ID = "shopping_run"
         private const val NOTIFICATION_ID = 4202
         private const val ACTION_STOP = "com.opencompares.android.STOP_RUN"
 

@@ -7,6 +7,7 @@ import android.location.Geocoder
 import android.location.Location
 import android.os.Build
 import android.os.SystemClock
+import android.util.Log
 import android.webkit.WebViewClient
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -499,7 +500,12 @@ class CompareViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         // The run notification's Stop button.
-        viewModelScope.launch { ShoppingRunService.stops.collect { shopping.stop() } }
+        viewModelScope.launch {
+            ShoppingRunService.stops.collect {
+                Log.i("OCShop", "stopping the run from its notification")
+                shopping.stop()
+            }
+        }
         viewModelScope.launch {
             repository.settings.collect { loaded ->
                 settings = loaded

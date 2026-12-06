@@ -557,6 +557,7 @@ class ShoppingSession(
                 }
                 answer(text, driver, auto)
             } catch (e: CancellationException) {
+                sayStopped(coroutineContext[Job])
                 throw e
             } catch (e: Exception) {
                 fail(e)
@@ -564,6 +565,19 @@ class ShoppingSession(
                 work = ShoppingWork.Idle
             }
         }
+    }
+
+    /**
+     * The shopper's message was stopped partway: say so, unless a step already did ("Stopped.
+     * Items already added…"), so the chat doesn't end on a card as if the run had finished.
+     * Only for the [run] still going: a new chat (or a new message) cancels it too, and the
+     * line doesn't belong there.
+     */
+    private fun sayStopped(run: Job?) {
+        if (run == null || run !== job) return
+        val last = entries.lastOrNull()
+        if (last is ChatEntry.FromAssistant && last.text.startsWith("Stopped")) return
+        add { ChatEntry.FromAssistant(it, "Stopped.") }
     }
 
     /** Has the assistant answer [text] and does what it asked for. */
@@ -602,6 +616,7 @@ class ShoppingSession(
                 work = ShoppingWork.Thinking
                 answer(sharedMessage(shared, siteName, site != null, page), driver, auto)
             } catch (e: CancellationException) {
+                sayStopped(coroutineContext[Job])
                 throw e
             } catch (e: Exception) {
                 fail(e)
@@ -2190,6 +2205,8 @@ class ShoppingSession(
             .put("v", CHAT_VERSION)
             .put("started", chatStarted)
             .put("updated", now)
+            // Still true when the chat is opened again: the app was closed mid-run.
+            .put("working", work != ShoppingWork.Idle)
             .put("entries", ChatJson.arr(shown, ChatJson::entry))
             .put("list", ChatJson.arr(list, ChatJson::item))
             .put("nextItemId", nextItemId)
@@ -2255,6 +2272,13 @@ class ShoppingSession(
         agentInput = chat.optJSONArray("agentInput") ?: JSONArray()
         chatStarted = chat.optLong("started", updated)
         chatId = id
+        // The app was closed (swiped away, or Android needed the memory) while it worked on the
+        // shopper's last message, so it never finished: say so, and offer to send it again.
+        val lastUser = entries.lastOrNull { it is ChatEntry.FromUser } as ChatEntry.FromUser?
+        if (lastUser != null && (chat.optBoolean("working") || entries.last() === lastUser)) {
+            val again = lastUser.text.trim().takeIf { it.length <= RESEND_CHARS && '\n' !in it } ?: "Try again"
+            add { ChatEntry.FromAssistant(it, UNANSWERED_NOTE, isError = true, suggestions = listOf(again)) }
+        }
         if (age > OLD_CHAT_MS) {
             val note = "$OLD_CHAT_NOTE${whenText(updated)}. Prices and carts may have changed since: ask me to search again, or read a cart again, before you buy."
             val lastEntry = entries.last()
@@ -3921,6 +3945,9 @@ class ShoppingSession(
         /** A kept chat this old is opened with a note that prices and carts may have changed. */
         private const val OLD_CHAT_MS = 3 * 60 * 60_000L
         private const val OLD_CHAT_NOTE = "This chat is from "
+        private const val UNANSWERED_NOTE = "The app was closed before I finished your last message. Send it again to carry on, and check any cart I was filling."
+        /** The longest message offered as a quick reply to send again; longer ones get "Try again". */
+        private const val RESEND_CHARS = 60
         /** A listing's id as the agent sees it: "L12". */
         private val LISTING_ID = Regex("""\bL\d+\b""")
         /** A kept chat's cart readings, and what the app put in carts, count for this long. */
