@@ -70,7 +70,9 @@ data class ListDiff(
                 changes[item.id] = when {
                     was == null -> ItemChange.Added
                     was == item -> ItemChange.Same
-                    !was.name.equals(item.name, ignoreCase = true) || !was.search.equals(item.search, ignoreCase = true) -> {
+                    // Another name is another product. The same name searched with other words
+                    // ("eggs" made "white eggs 6 pc") is the item changed, not "Eggs → Eggs".
+                    !was.name.equals(item.name, ignoreCase = true) -> {
                         replaced[item.id] = was
                         ItemChange.Replaced
                     }

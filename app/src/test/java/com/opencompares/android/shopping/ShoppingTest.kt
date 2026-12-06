@@ -70,6 +70,15 @@ class ShoppingTest {
     }
 
     @Test
+    fun theSameNameSearchedOtherwiseIsAChangeNotAReplacement() {
+        // As on the phone: the list card read "Eggs → Eggs · Butter → Butter".
+        val eggs = WantedItem("Eggs", "eggs", null, 1, id = 1)
+        val diff = ListDiff.between(listOf(eggs), listOf(eggs.copy(search = "white eggs 6 pc")))
+        assertEquals(ItemChange.Changed, diff.changes[1])
+        assertTrue(diff.replaced.isEmpty())
+    }
+
+    @Test
     fun madeUpOrRepeatedIdsBecomeNewItems() {
         val before = listOf(WantedItem("Milk", "milk", "1 l", 1, id = 1))
         val parsed = listOf(
