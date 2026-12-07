@@ -23,6 +23,11 @@ class MiniPlayerTest {
     fun aSiteThatNeedsTheShopperComesFirst() {
         val sites = listOf(site("blinkit", State.Working), site("amazon", State.NeedsYou))
         assertEquals("amazon", followSite(sites, null).key)
+        // Even while the site shown before still works.
+        assertEquals("amazon", followSite(sites, "blinkit").key)
+        // And the one shown stays while it still needs the shopper.
+        val two = listOf(site("zepto", State.NeedsYou), site("amazon", State.NeedsYou))
+        assertEquals("amazon", followSite(two, "amazon").key)
     }
 
     @Test

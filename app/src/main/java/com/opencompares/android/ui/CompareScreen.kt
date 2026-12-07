@@ -613,12 +613,10 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
         val paneWork = work is ShoppingWork.Searching || work == ShoppingWork.Matching || work is ShoppingWork.Carting || work is ShoppingWork.Acting
         var watchOpen by remember { mutableStateOf(false) }
         LaunchedEffect(paneWork) { if (!paneWork) watchOpen = false }
-        // The mini player: hidden by the shopper until the next run, and where they left it.
-        var miniClosed by remember { mutableStateOf(false) }
+        // The mini player: where the shopper left it, open or folded, from run to run.
         val miniPlace = remember { MiniPlace() }
         LaunchedEffect(work == ShoppingWork.Idle) {
             if (work == ShoppingWork.Idle) {
-                miniClosed = false
                 miniPlace.picked = null
                 miniPlace.followed = null
             }
@@ -793,12 +791,11 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                     viewModel.shopping.siteActivity[p.key]?.let { BoardSite(p.key, p.displayName, it) }
                 }
                 // Through the whole run, also while ChatGPT thinks between searches, so it doesn't blink.
-                if (work != ShoppingWork.Idle && !watching && !miniClosed && viewModel.fullScreenPane == null && miniSites.isNotEmpty()) {
+                if (work != ShoppingWork.Idle && !watching && viewModel.fullScreenPane == null && miniSites.isNotEmpty()) {
                     MiniPlayer(
                         sites = miniSites,
                         snapshot = snapshotOf,
                         onWatch = openWatch,
-                        onClose = { miniClosed = true },
                         place = miniPlace
                     )
                 }
