@@ -2964,7 +2964,7 @@ class ShoppingSession(
         added.all { it.problem == LOCATION_PROBLEM } -> "$name wants a delivery address first. Set it with Set up in Your sites."
         tookOut && added.none { it.inCart > 0 } -> null
         added.none { it.inCart > 0 } -> "Nothing could be added to $name's cart."
-        emptied -> "$name's cart came up empty: as a guest it can drop items when it asks you to log in. Log in on $name to use its cart."
+        emptied -> "$name's cart came up empty: without your login it can drop items when it asks you to log in. Log in on $name to use its cart."
         bill == null -> "Couldn't read the bill on $name's cart page."
         else -> null
     }

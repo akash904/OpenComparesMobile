@@ -66,7 +66,7 @@ data class SiteRow(
 
 /**
  * The shopper's delivery location and each site's login and address, with a way to fix
- * or skip each. Skipping keeps the site in searches: as a guest, or with its own area.
+ * or skip each. Skipping keeps the site in searches: without your login, or with its own area.
  */
 @Composable
 fun SitesCard(
@@ -241,20 +241,27 @@ private fun SiteLine(
                 done = row.loginDone,
                 skipLabel = when {
                     row.loginDone || s == null -> null
-                    row.loginSkipped -> "Ask again"
+                    row.loginSkipped -> "Log in instead"
                     else -> "Skip login"
                 },
-                onSkip = { onSkipLogin(row.key, !row.loginSkipped) }
+                // "Log in instead" takes the skip back and opens the site to log in, as it says.
+                onSkip = {
+                    onSkipLogin(row.key, !row.loginSkipped)
+                    if (row.loginSkipped) onSetUp(row.key)
+                }
             )
             StepLine(
                 text = locationText(row),
                 done = row.locationDone,
                 skipLabel = when {
                     row.locationDone || s == null -> null
-                    row.locationSkipped -> "Ask again"
+                    row.locationSkipped -> "Set address instead"
                     else -> "Skip location"
                 },
-                onSkip = { onSkipLocation(row.key, !row.locationSkipped) }
+                onSkip = {
+                    onSkipLocation(row.key, !row.locationSkipped)
+                    if (row.locationSkipped) onSetUp(row.key)
+                }
             )
             row.warning?.takeIf { s?.location == LocationState.Set && !row.locationSkipped }?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -269,7 +276,7 @@ private fun SiteLine(
     }
 }
 
-/** One of a site's two steps, with a small button to skip it or ask again. */
+/** One of a site's two steps, with a small button to skip it or, once skipped, to do it instead. */
 @Composable
 private fun StepLine(text: String, done: Boolean, skipLabel: String?, onSkip: () -> Unit) {
     if (text.isEmpty()) return
@@ -338,7 +345,7 @@ private fun loginText(row: SiteRow): String {
     val s = row.status ?: return "Not checked yet"
     return when {
         s.login == LoginState.In -> "Logged in"
-        row.loginSkipped -> "Shopping as a guest"
+        row.loginSkipped -> "Skipped: searched without your login"
         s.login == LoginState.Out -> "Not logged in"
         else -> "Login not detected yet"
     }
