@@ -383,11 +383,21 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
         }
     }
 
+    val chatGptViewModel: ChatGptViewModel = viewModel()
+    val chatGptState by chatGptViewModel.state.collectAsStateWithLifecycle()
+    val chatGptConnected = (chatGptState as? AccountState.SignedIn)?.hasPlanUsage == true
+
     // A cart filled on a site, from its chip: back to the chat, which compares it with the others.
+    // Comparing needs ChatGPT: without it, the chat opens on the ChatGPT sign-in instead of
+    // sending a message that could only fail.
     val compareCart: (Provider) -> Unit = { provider ->
         viewModel.exitFullscreen()
         showChat = true
-        viewModel.sendShopping(store, "Compare my ${provider.displayName} cart with the other sites")
+        if (chatGptConnected) {
+            viewModel.sendShopping(store, "Compare my ${provider.displayName} cart with the other sites")
+        } else {
+            showChatGpt = true
+        }
     }
 
     // A product shared from a shopping app: once the app is set up and the assistant is free,
@@ -410,9 +420,6 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
             Toast.makeText(context, "No product or link in what was shared", Toast.LENGTH_SHORT).show()
         }
     }
-
-    val chatGptViewModel: ChatGptViewModel = viewModel()
-    val chatGptState by chatGptViewModel.state.collectAsStateWithLifecycle()
 
     // First-run setup: opens by itself on a new install (settings loaded, ChatGPT not connected,
     // never finished or skipped), and from the menu any time. While a site is open full screen
@@ -641,6 +648,7 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                 // A site full screen has only its own header; the grid has this one bar.
                 if (!watching && fullScreenProvider == null) {
                     SitesBar(
+                        chatGptConnected = chatGptConnected,
                         onOpenChat = { showChat = true },
                         onOpenSettings = { showSettings = true },
                         onChatGpt = { showChatGpt = true },
@@ -965,6 +973,7 @@ private fun MarketplaceGrid(
  */
 @Composable
 private fun SitesBar(
+    chatGptConnected: Boolean,
     onOpenChat: () -> Unit,
     onOpenSettings: () -> Unit,
     onChatGpt: () -> Unit,
@@ -985,8 +994,9 @@ private fun SitesBar(
             ScreenSwitchButton(label = "Chat", icon = Icons.AutoMirrored.Filled.Chat, onClick = onOpenChat)
             Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                 Text("Shop on the sites", style = MaterialTheme.typography.titleSmall, color = tint, maxLines = 1)
+                // Compare needs ChatGPT; without it, the shopper compares by eye.
                 Text(
-                    "Fill a cart, then tap Compare on it",
+                    if (chatGptConnected) "Fill a cart, then tap Compare on it" else "Search each one and compare prices",
                     style = MaterialTheme.typography.labelSmall,
                     color = tint.copy(alpha = 0.8f),
                     maxLines = 1,
