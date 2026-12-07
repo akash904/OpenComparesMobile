@@ -437,6 +437,7 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
             actions = SetupActions(
                 chatGptConnected = signedIn?.hasPlanUsage == true,
                 chatGptAccount = signedIn?.email,
+                signInTried = chatGptState is AccountState.SigningIn || (chatGptState as? AccountState.SignedOut)?.message != null,
                 onSignIn = { showChatGpt = true },
                 deliveryText = viewModel.deliveryPlace?.label ?: viewModel.addressText,
                 usingTypedPlace = viewModel.deliveryPlace != null,
@@ -472,6 +473,13 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                         showChat = true
                         viewModel.sendShopping(store, tryList)
                     }
+                },
+                onShopOnSites = {
+                    showSetup = false
+                    setupStep = 0
+                    viewModel.finishSetup()
+                    viewModel.exitFullscreen()
+                    showChat = false
                 }
             )
         )

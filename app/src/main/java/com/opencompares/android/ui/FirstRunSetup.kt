@@ -15,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
@@ -26,6 +27,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -42,6 +47,8 @@ data class SetupSite(val key: String, val name: String, val on: Boolean, val log
 class SetupActions(
     val chatGptConnected: Boolean,
     val chatGptAccount: String?,
+    /** A ChatGPT sign-in was started (or refused) and hasn't connected: the sign-in tip shows open. */
+    val signInTried: Boolean,
     val onSignIn: () -> Unit,
     val deliveryText: String?,
     val usingTypedPlace: Boolean,
@@ -54,14 +61,19 @@ class SetupActions(
     val onGuest: (String, Boolean) -> Unit,
     val onCheckSites: () -> Unit,
     /** Ends the setup; with a sample list, the chat starts with it. */
-    val onFinish: (tryList: String?) -> Unit
+    val onFinish: (tryList: String?) -> Unit,
+    /** Ends the setup on the Sites screen, to shop on the sites by hand: no ChatGPT needed. */
+    val onShopOnSites: () -> Unit
 )
 
 /**
  * The first-run setup: what the app does, ChatGPT, the delivery location, which sites, logging
- * in to each, and a first list. Every step can be skipped, and the whole setup can be opened
- * again from the chat's menu. Logging in opens the site full screen, as Set up does; the setup
- * comes back at the same step after.
+ * in to each, and a first list (or, without ChatGPT, the sites to shop on by hand). Every step
+ * can be skipped, and the whole setup can be opened again from the chat's menu. Logging in opens
+ * the site full screen, as Set up does; the setup comes back at the same step after.
+ *
+ * One word leaves a step: Skip. "Skip setup" leaves them all; Skip on a step left undone, or on
+ * a site's login, leaves that one.
  */
 @Composable
 fun FirstRunSetup(step: Int, onStep: (Int) -> Unit, actions: SetupActions) {
@@ -108,11 +120,11 @@ fun FirstRunSetup(step: Int, onStep: (Int) -> Unit, actions: SetupActions) {
 
 private const val STEPS = 6
 
-/** "Next", or "Later" on a step left undone, so skipping it is plain. */
+/** "Next", or "Skip" on a step left undone, so skipping it is plain. */
 private fun nextLabel(step: Int, actions: SetupActions): String = when {
     step == 0 -> "Get started"
-    step == 1 && !actions.chatGptConnected -> "Later"
-    step == 2 && actions.deliveryText == null -> "Later"
+    step == 1 && !actions.chatGptConnected -> "Skip"
+    step == 2 && actions.deliveryText == null -> "Skip"
     else -> "Next"
 }
 
@@ -142,33 +154,48 @@ private fun Done(text: String) {
 
 @Composable
 private fun Welcome() {
-    Heading("Compare your grocery sites in one chat")
-    Body(
-        "Tell the chat what you need, like \"palak paneer for 4\" or \"milk, bread and eggs\". It searches Blinkit, Zepto, " +
-            "Instamart, Amazon and Flipkart in the app, picks the right products, and shows where your order costs least, " +
-            "delivery and other fees included."
-    )
-    Body("When you say so, it puts the items in a site's cart and reads the real bill. You order on the site yourself.")
-    HorizontalDivider()
-    Small(
-        "The app never places an order or opens payment. Your logins, carts, chats and what the chat remembers stay on this " +
-            "phone; ChatGPT sees what you type and the products found."
-    )
-    Small("Setup takes about two minutes, and every step can be skipped.")
+    var showPrivacy by rememberSaveable { mutableStateOf(false) }
+    Heading("Find where your groceries cost least")
+    Body("Type your list once. The app checks Blinkit, Zepto, Instamart, Amazon and Flipkart and shows the cheapest, fees included.")
+    Small("You always place the order yourself. Setup takes about two minutes.")
+    TextButton(onClick = { showPrivacy = true }) { Text("How your data stays private") }
+    if (showPrivacy) {
+        AlertDialog(
+            onDismissRequest = { showPrivacy = false },
+            title = { Text("How your data stays private") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Body("The app never places an order or opens payment.")
+                    Body("Your logins, carts, chats and what the chat remembers stay on this phone.")
+                    Body("ChatGPT sees what you type and the products found.")
+                    Body("Sites get your delivery location. The app shares nothing else about you with them.")
+                }
+            },
+            confirmButton = { TextButton(onClick = { showPrivacy = false }) { Text("OK") } }
+        )
+    }
 }
 
 @Composable
 private fun ChatGptStep(actions: SetupActions) {
     Heading("Connect ChatGPT")
-    Body("The chat runs on your own ChatGPT plan, so it costs nothing extra here and counts toward your plan's limits.")
+    Body("The chat runs on your own ChatGPT plan. Nothing extra to pay; it counts toward your plan's limits.")
     if (actions.chatGptConnected) {
         Done("Connected" + (actions.chatGptAccount?.let { " as $it" } ?: ""))
     } else {
         Button(onClick = actions.onSignIn) { Text("Sign in with ChatGPT") }
-        Small(
-            "If ChatGPT says the app is \"only available to members of its workspace\", use Start over in the sign-in " +
-                "window and pick your personal account."
-        )
+        Small("No ChatGPT? Skip this step. You can still shop on your sites side by side.")
+        // OpenAI's refusal page never comes back to the app, so the tip can't wait for the error:
+        // it opens by itself once a sign-in was tried, and behind a link before that.
+        var showHelp by rememberSaveable { mutableStateOf(false) }
+        if (showHelp || actions.signInTried) {
+            Small(
+                "Did ChatGPT say the app is \"only available to members of its workspace\"? Tap Sign in with ChatGPT, " +
+                    "then Start over (or \"Use another account or workspace\"), and pick your personal account."
+            )
+        } else {
+            TextButton(onClick = { showHelp = true }) { Text("Trouble signing in?") }
+        }
     }
 }
 
@@ -207,10 +234,7 @@ private fun SitesStep(actions: SetupActions) {
 @Composable
 private fun LoginStep(actions: SetupActions) {
     Heading("Log in to your sites")
-    Body(
-        "Logged in, a site shows your own prices and offers, and the app can read your real delivery fees. Each opens full " +
-            "screen: log in and set your address there, then tap Done."
-    )
+    Body("Logged in, a site shows your own prices, offers and delivery fees. Tap Log in, sign in and set your address, then tap Done.")
     actions.sites.filter { it.on }.forEach { site ->
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -218,34 +242,53 @@ private fun LoginStep(actions: SetupActions) {
                 Small(
                     when {
                         site.loggedIn -> "Logged in"
-                        site.guest -> "Shopping as a guest"
+                        site.guest -> "Skipped: searched without your login"
                         else -> "Not logged in yet"
                     }
                 )
             }
-            if (site.loggedIn) {
-                Icon(Icons.Filled.CheckCircle, contentDescription = "Logged in", tint = Color(0xFF2E7D32))
-            } else {
-                TextButton(onClick = { actions.onGuest(site.key, !site.guest) }) { Text(if (site.guest) "Ask again" else "Skip") }
-                OutlinedButton(onClick = { actions.onOpenSite(site.key) }) { Text("Log in") }
+            when {
+                site.loggedIn -> Icon(Icons.Filled.CheckCircle, contentDescription = "Logged in", tint = Color(0xFF2E7D32))
+                // Takes the skip back and opens the site to log in: one tap, as the label says.
+                site.guest -> OutlinedButton(onClick = {
+                    actions.onGuest(site.key, false)
+                    actions.onOpenSite(site.key)
+                }) { Text("Log in instead") }
+                else -> {
+                    TextButton(onClick = { actions.onGuest(site.key, true) }) { Text("Skip") }
+                    OutlinedButton(onClick = { actions.onOpenSite(site.key) }) { Text("Log in") }
+                }
             }
         }
         HorizontalDivider()
     }
     TextButton(onClick = actions.onCheckSites) { Text("Check again") }
-    Small("Skipped sites are still searched, as a guest.")
+    // What the search does: it uses every site that is on, logged in or not. A site that asks for
+    // a login during a search is left out of that search, and the chat says which one.
+    Small(
+        "A skipped site is still searched, just without your login, so you may miss your own offers. If it asks you to " +
+            "log in during a search, it's left out of that search."
+    )
 }
 
 @Composable
 private fun TryStep(actions: SetupActions) {
-    Heading("Try your first list")
-    Body("Start with a small list to see how it works. The chat searches your sites and shows where it costs least; nothing goes in a cart until you say so.")
-    SAMPLES.forEach { sample ->
-        OutlinedButton(onClick = { actions.onFinish(sample) }, enabled = actions.chatGptConnected, modifier = Modifier.fillMaxWidth()) {
-            Text(sample)
+    if (actions.chatGptConnected) {
+        Heading("Try your first list")
+        Body("Tap one to see how it works. The app finds where it costs least; nothing goes in a cart until you say so.")
+        SAMPLES.forEach { sample ->
+            OutlinedButton(onClick = { actions.onFinish(sample) }, modifier = Modifier.fillMaxWidth()) {
+                Text(sample)
+            }
         }
+    } else {
+        Heading("Start shopping")
+        Body("Connect ChatGPT to type a list and have the app compare it for you.")
+        Button(onClick = actions.onSignIn, modifier = Modifier.fillMaxWidth()) { Text("Sign in with ChatGPT") }
+        HorizontalDivider()
+        Body("No ChatGPT? Open your sites side by side, search on each, and compare the prices yourself.")
+        OutlinedButton(onClick = actions.onShopOnSites, modifier = Modifier.fillMaxWidth()) { Text("Shop on the sites") }
     }
-    if (!actions.chatGptConnected) Small("Connect ChatGPT first (step 2) to try a list.")
     Small("You can open this setup again from the chat's menu.")
 }
 
