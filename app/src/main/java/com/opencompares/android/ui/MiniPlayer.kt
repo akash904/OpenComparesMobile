@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -243,27 +244,37 @@ private fun MiniBubble(sites: List<BoardSite>, onOpen: () -> Unit, modifier: Mod
     val needsYou = sites.any { it.activity.state == SiteActivity.State.NeedsYou }
     val working = sites.any { it.activity.state == SiteActivity.State.Working }
     val color = if (needsYou) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-    Surface(
-        shape = CircleShape,
-        tonalElevation = 3.dp,
-        shadowElevation = 10.dp,
-        modifier = modifier
+    // Drawn small, in a bigger touch area so it is still easy to tap.
+    Box(
+        modifier
             .size(BUBBLE)
-            .border(2.dp, color, CircleShape)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClickLabel = "Show the mini player",
+                onClick = onOpen
+            ),
+        contentAlignment = Alignment.Center
     ) {
-        Box(
-            Modifier.fillMaxSize().clickable(onClickLabel = "Show the mini player", onClick = onOpen),
-            contentAlignment = Alignment.Center
+        Surface(
+            shape = CircleShape,
+            tonalElevation = 3.dp,
+            shadowElevation = 6.dp,
+            modifier = Modifier
+                .size(BUBBLE_DRAWN)
+                .border(1.5.dp, color, CircleShape)
         ) {
-            if (working && !needsYou) {
-                CircularProgressIndicator(Modifier.fillMaxSize().padding(4.dp), strokeWidth = 2.dp)
+            Box(contentAlignment = Alignment.Center) {
+                if (working && !needsYou) {
+                    CircularProgressIndicator(Modifier.fillMaxSize().padding(2.dp), strokeWidth = 1.5.dp)
+                }
+                Icon(
+                    if (needsYou) Icons.Filled.Warning else Icons.Filled.PictureInPictureAlt,
+                    contentDescription = if (needsYou) "A site needs you. Show the mini player" else "Show the mini player",
+                    tint = color,
+                    modifier = Modifier.size(15.dp)
+                )
             }
-            Icon(
-                if (needsYou) Icons.Filled.Warning else Icons.Filled.PictureInPictureAlt,
-                contentDescription = if (needsYou) "A site needs you. Show the mini player" else "Show the mini player",
-                tint = color,
-                modifier = Modifier.size(22.dp)
-            )
         }
     }
 }
@@ -366,8 +377,9 @@ private val TOUCH = 40.dp
 private val TOUCH_TALL = 64.dp
 private val DISC = 28.dp
 
-/** The folded mini player. */
-private val BUBBLE = 52.dp
+/** The folded mini player: its touch area, and the bubble drawn in it. */
+private val BUBBLE = 44.dp
+private val BUBBLE_DRAWN = 32.dp
 
 /** The gap to the chat's edges. */
 private val EDGE = 8.dp
