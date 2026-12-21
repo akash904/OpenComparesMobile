@@ -16,6 +16,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -55,6 +60,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -495,7 +501,11 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
         )
     }
 
+    // A phone on its side has its camera cutout at one side, and the app draws edge to edge: keep
+    // the chat, the bars and the site pages out from under it, as they are kept from the bars.
+    val besideCutout = WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
     Scaffold(
+        contentWindowInsets = ScaffoldDefaults.contentWindowInsets.union(besideCutout),
         topBar = {
             // Only over the chat: the sites get one slim bar of their own, so pages keep the room.
             if (showChat) TopAppBar(
@@ -621,6 +631,7 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                         }
                     }
                 },
+                windowInsets = TopAppBarDefaults.windowInsets.union(besideCutout),
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                     titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer
