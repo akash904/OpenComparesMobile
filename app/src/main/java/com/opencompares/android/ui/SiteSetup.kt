@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -68,6 +70,7 @@ data class SiteRow(
  * The shopper's delivery location and each site's login and address, with a way to fix
  * or skip each. Skipping keeps the site in searches: without your login, or with its own area.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SitesCard(
     rows: List<SiteRow>,
@@ -168,11 +171,12 @@ fun SitesCard(
         }
         Spacer(Modifier.height(8.dp))
         Hint("Logging in shows your own prices and offers, and lets the app read real delivery fees later. You can skip logging in or setting the address on any site; it is still searched.")
-        Row {
+        // Wraps to a new line when they don't fit side by side, instead of squeezing a label onto two lines.
+        FlowRow {
             TextButton(onClick = onManagePlatforms) { Text("Manage platforms") }
             TextButton(onClick = onCheckAgain) { Text("Check again") }
+            TextButton(onClick = { onEmptyCarts?.invoke() }, enabled = onEmptyCarts != null) { Text("Empty carts") }
         }
-        TextButton(onClick = { onEmptyCarts?.invoke() }, enabled = onEmptyCarts != null) { Text("Empty carts") }
     }
 }
 
@@ -194,7 +198,8 @@ internal fun PlaceEditor(
                 onValueChange = { text = it },
                 modifier = Modifier.weight(1f),
                 singleLine = true,
-                placeholder = { Text("Area and city, or pincode") },
+                // One line like the field itself; with large text, a wrapped hint made the box twice as tall.
+                placeholder = { Text("Area and city, or pincode", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { onUseTypedPlace(text) })
             )

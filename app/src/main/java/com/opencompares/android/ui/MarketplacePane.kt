@@ -61,7 +61,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -303,30 +305,38 @@ private fun PaneHeader(
     val context = LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
 
+    // A narrow pane (two side by side on a small phone) shows Back only when the page can go
+    // back, so the site's name keeps the room a greyed-out arrow would take.
+    val density = LocalDensity.current
+    var narrow by remember { mutableStateOf(false) }
+    val showBack = pane.canGoBack || !narrow
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .onSizeChanged { narrow = with(density) { it.width.toDp() } < NARROW_PANE }
             .padding(horizontal = 8.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
+        // Two panes side by side on a narrow phone leave the name little room beside the buttons.
+        FitText(
             provider.displayName,
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
             color = MaterialTheme.colorScheme.primary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier.weight(1f),
+            minScale = 0.6f
         )
 
         Row(verticalAlignment = Alignment.CenterVertically) {
             CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
-                IconButton(onClick = onBack, enabled = pane.canGoBack, modifier = Modifier.size(28.dp)) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Go back",
-                        modifier = Modifier.size(16.dp)
-                    )
+                if (showBack) {
+                    IconButton(onClick = onBack, enabled = pane.canGoBack, modifier = Modifier.size(28.dp)) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Go back",
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
                 IconButton(onClick = onToggleFullscreen, modifier = Modifier.size(28.dp)) {
                     Icon(
@@ -395,6 +405,9 @@ private fun PaneHeader(
         }
     }
 }
+
+/** Below this width a pane's header hides Back while there is nowhere to go back to. */
+private val NARROW_PANE = 180.dp
 
 /**
  * A menu line for the page size: smaller, how big, bigger. Its buttons leave the menu open,

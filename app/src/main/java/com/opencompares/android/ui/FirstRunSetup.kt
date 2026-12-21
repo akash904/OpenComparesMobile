@@ -1,7 +1,9 @@
 package com.opencompares.android.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -37,8 +40,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.opencompares.android.PlaceLookup
 
 /** One site as the setup shows it: on or off, and whether it is logged in yet. */
@@ -78,15 +79,15 @@ class SetupActions(
  */
 @Composable
 fun FirstRunSetup(step: Int, onStep: (Int) -> Unit, actions: SetupActions) {
-    Dialog(
-        onDismissRequest = { actions.onFinish(null) },
-        // Android 15 and later draw a full-screen window under the status and navigation bars, which
-        // hid the Next button under the navigation bar. The setup draws there on every version
-        // and keeps its own content clear of the bars and the keyboard, so it looks the same on all.
-        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false, decorFitsSystemWindows = false)
-    ) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 20.dp, vertical = 16.dp)) {
+    // A layer over the app's own screen, not a dialog window: on Android 16 a full-screen dialog
+    // window was placed below the status bar but kept the screen's full height, so its bottom,
+    // with the Next button, fell off the screen. The screen it covers is drawn first, so this
+    // goes last; the Surface takes every touch, and Back leaves the setup as the dialog did.
+    BackHandler { actions.onFinish(null) }
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+        // Centred and no wider than a phone on tablets and in landscape, so lines stay readable.
+        Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
+            Column(Modifier.widthIn(max = 560.dp).fillMaxSize().padding(horizontal = 20.dp, vertical = 16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         "Step ${step + 1} of $STEPS",

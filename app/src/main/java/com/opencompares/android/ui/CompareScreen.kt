@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -436,7 +437,9 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
         // The login step shows each site's state as it is now.
         if (showSetup == true && setupStep == 4) viewModel.refreshStatuses(store)
     }
-    if (showSetup == true && setupSite == null && settings != null) {
+    // Drawn after the Scaffold below, as a layer over it.
+    val setupLayer: @Composable () -> Unit = setupLayer@{
+        if (showSetup != true || setupSite != null || settings == null) return@setupLayer
         val signedIn = chatGptState as? AccountState.SignedIn
         FirstRunSetup(
             step = setupStep,
@@ -508,9 +511,13 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
                                 modifier = Modifier.size(20.dp)
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text(
+                            // One line that shrinks on a narrow phone or with large text: the bar
+                            // has a fixed height, so a second line was cut off.
+                            FitText(
                                 "Open Compares",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                modifier = Modifier.weight(1f, fill = false).padding(end = 8.dp),
+                                minScale = 0.6f
                             )
                         }
                     }
@@ -819,6 +826,8 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
         }
     }
 
+    setupLayer()
+
     if (showChatGpt) {
         ChatGptDialog(viewModel = chatGptViewModel, onDismiss = { showChatGpt = false })
     }
@@ -925,46 +934,54 @@ private fun MarketplaceGrid(
     compareCart: (Provider) -> Unit
 ) {
     val columns = settings.gridColumns
-    Row(Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .verticalScroll(scrollState)
-                .padding(start = 8.dp, top = 4.dp, bottom = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            viewModel.visibleProviders.chunked(columns).forEach { rowProviders ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    rowProviders.forEach { provider ->
-                        key(provider.key) {
-                            MarketplacePane(
-                                provider = provider,
-                                pane = viewModel.pane(provider),
-                                isFullscreen = false,
-                                store = store,
-                                viewModel = viewModel,
-                                scrollChain = scrollChain,
-                                modifier = Modifier.weight(1f).height(settings.gridHeightDp.dp),
-                                activity = viewModel.shopping.siteActivity[provider.key],
-                                onCompareCart = { compareCart(provider) }
-                            )
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        // Never taller than the room on screen: on a short phone or in landscape, a taller pane hid
+        // the bottom of its own page, which only scrolling the whole grid brought into view.
+        val paneHeight = minOf(settings.gridHeightDp.dp, (maxHeight - 8.dp).coerceAtLeast(MIN_PANE_HEIGHT))
+        Row(Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .verticalScroll(scrollState)
+                    .padding(start = 8.dp, top = 4.dp, bottom = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                viewModel.visibleProviders.chunked(columns).forEach { rowProviders ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        rowProviders.forEach { provider ->
+                            key(provider.key) {
+                                MarketplacePane(
+                                    provider = provider,
+                                    pane = viewModel.pane(provider),
+                                    isFullscreen = false,
+                                    store = store,
+                                    viewModel = viewModel,
+                                    scrollChain = scrollChain,
+                                    modifier = Modifier.weight(1f).height(paneHeight),
+                                    activity = viewModel.shopping.siteActivity[provider.key],
+                                    onCompareCart = { compareCart(provider) }
+                                )
+                            }
                         }
+                        // Keep a short last row's panes the same width as full rows.
+                        repeat(columns - rowProviders.size) { Spacer(Modifier.weight(1f)) }
                     }
-                    // Keep a short last row's panes the same width as full rows.
-                    repeat(columns - rowProviders.size) { Spacer(Modifier.weight(1f)) }
                 }
+                Spacer(Modifier.height(4.dp))
+                LocationFooter(addressText = viewModel.addressText, onRequestLocation = onRequestLocation)
             }
-            Spacer(Modifier.height(4.dp))
-            LocationFooter(addressText = viewModel.addressText, onRequestLocation = onRequestLocation)
+            // Always-available scroll handle; see GridScrollbar.
+            GridScrollbar(scrollState)
         }
-        // Always-available scroll handle; see GridScrollbar.
-        GridScrollbar(scrollState)
     }
 }
+
+/** The least a grid pane shrinks to on a very short screen, so a page still shows something. */
+private val MIN_PANE_HEIGHT = 240.dp
 
 /**
  * The one bar over the grid of sites, where the shopper shops on the sites themselves: back to
@@ -1039,7 +1056,8 @@ private fun SitesBar(
 private fun ScreenSwitchButton(label: String, icon: ImageVector, onClick: () -> Unit) {
     Row(
         Modifier
-            .height(32.dp)
+            // Grows with large text rather than cutting the label's foot off.
+            .heightIn(min = 32.dp)
             .clip(RoundedCornerShape(16.dp))
             .border(1.dp, MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
             .clickable(onClickLabel = "Show the $label", onClick = onClick)

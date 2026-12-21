@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -284,7 +285,16 @@ fun ShoppingChat(
 
     // Surface also stops touches reaching the panes underneath.
     Surface(modifier = modifier, color = MaterialTheme.colorScheme.background) {
-        Column(Modifier.fillMaxSize().imePadding()) {
+        // On a tablet or a phone on its side the chat keeps a phone's width, centred: across the
+        // whole screen a line ran so long that each site's state sat far from its button.
+        Column(
+            Modifier
+                .fillMaxSize()
+                .wrapContentWidth(Alignment.CenterHorizontally)
+                .widthIn(max = CHAT_MAX_WIDTH)
+                .fillMaxWidth()
+                .imePadding()
+        ) {
             if (compact) {
                 HorizontalDivider()
                 val sites = session.siteActivity.values
@@ -472,6 +482,9 @@ fun ShoppingChat(
         }
     }
 }
+
+/** The widest the chat grows; wider screens centre it. */
+private val CHAT_MAX_WIDTH = 680.dp
 
 /** Above the message box while auto mode is on: sending fills carts, so it says so, with Turn off. */
 @Composable
