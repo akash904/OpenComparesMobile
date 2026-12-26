@@ -1,16 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?><!--
-   What Android may back up (Android 12 and later).
+   What Android 12 and later may copy off the phone: nothing. The app tells shoppers that their
+   logins and everything else it keeps stay on this phone, and the sites' logins (app_webview),
+   the delivery area, chats and memory would otherwise go to their Google backup or a new phone.
+   allowBackup="false" in the manifest covers Android 11 and earlier; on 12 and later it may not
+   stop phone-to-phone transfers, so both are listed here.
    See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   Kept chats and what the app remembers about the shopper stay on the phone: they are never
-   backed up to the cloud or copied to another phone.
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <exclude domain="file" path="chats/" />
-        <exclude domain="file" path="memory.json" />
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
     </cloud-backup>
     <device-transfer>
-        <exclude domain="file" path="chats/" />
-        <exclude domain="file" path="memory.json" />
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
     </device-transfer>
 </data-extraction-rules>
