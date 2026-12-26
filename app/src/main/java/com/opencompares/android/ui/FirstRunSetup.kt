@@ -19,7 +19,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
@@ -162,23 +161,10 @@ private fun Welcome() {
     var showPrivacy by rememberSaveable { mutableStateOf(false) }
     Heading("Find where your groceries cost least")
     Body("Type your list once. The app checks Blinkit, Zepto, Instamart, Amazon and Flipkart and shows the cheapest, fees included.")
+    OnYourPhoneCard()
+    TextButton(onClick = { showPrivacy = true }) { Text("Who sees what?") }
     Small("You always place the order yourself. Setup takes about two minutes.")
-    TextButton(onClick = { showPrivacy = true }) { Text("How your data stays private") }
-    if (showPrivacy) {
-        AlertDialog(
-            onDismissRequest = { showPrivacy = false },
-            title = { Text("How your data stays private") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Body("The app never places an order or opens payment.")
-                    Body("Your logins, carts, chats and what the chat remembers stay on this phone.")
-                    Body("ChatGPT sees what you type and the products found.")
-                    Body("Sites get your delivery location. The app shares nothing else about you with them.")
-                }
-            },
-            confirmButton = { TextButton(onClick = { showPrivacy = false }) { Text("OK") } }
-        )
-    }
+    if (showPrivacy) WhoSeesWhatDialog(onDismiss = { showPrivacy = false })
 }
 
 @Composable
@@ -188,7 +174,9 @@ private fun ChatGptStep(actions: SetupActions) {
     if (actions.chatGptConnected) {
         Done("Connected" + (actions.chatGptAccount?.let { " as $it" } ?: ""))
     } else {
+        SafeNote("You sign in on ChatGPT's own page. We never see your password or your other ChatGPT chats.")
         Button(onClick = actions.onSignIn) { Text("Sign in with ChatGPT") }
+        Small("ChatGPT is the one helper that isn't on your phone. $CHATGPT_GETS")
         Small("No ChatGPT? Skip this step. You can still shop on your sites side by side.")
         // OpenAI's refusal page never comes back to the app, so the tip can't wait for the error:
         // it opens by itself once a sign-in was tried, and behind a link before that.
@@ -240,6 +228,7 @@ private fun SitesStep(actions: SetupActions) {
 private fun LoginStep(actions: SetupActions) {
     Heading("Log in to your sites")
     Body("Logged in, a site shows your own prices, offers and delivery fees. Tap Log in, sign in and set your address, then tap Done.")
+    SafeNote("You log in on each site's own page, here on your phone. We never see your number, password or OTP.")
     actions.sites.filter { it.on }.forEach { site ->
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {

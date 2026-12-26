@@ -386,6 +386,7 @@ fun SetupBanner(
     Surface(color = MaterialTheme.colorScheme.secondaryContainer, tonalElevation = 2.dp) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
             Text("Setting up $siteName", style = MaterialTheme.typography.titleSmall)
+            if (!loggedIn) Hint("This is $siteName's own website, open on your phone. We never see your number, password or OTP.")
             Step(
                 done = loggedIn,
                 doneText = "Logged in",

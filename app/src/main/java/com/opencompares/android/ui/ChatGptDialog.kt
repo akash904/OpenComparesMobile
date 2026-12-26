@@ -155,8 +155,8 @@ private fun SignedOutBody(state: AccountState.SignedOut, onContinue: () -> Unit,
     )
     Spacer(Modifier.height(16.dp))
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Point(Icons.Outlined.PhoneAndroid, "Requests go from this phone straight to OpenAI, only for your own shopping.")
-        Point(Icons.Outlined.Lock, "You sign in on OpenAI's page. Open Compares never sees your password.")
+        Point(Icons.Outlined.PhoneAndroid, "Your phone talks straight to ChatGPT, not through us. It gets your messages, photos, products and carts found, and what the chat remembers.")
+        Point(Icons.Outlined.Lock, "You sign in on OpenAI's own page. We never see your password.")
         // OpenAI asks apps to keep ChatGPT plan usage apart from their own charges.
         Point(Icons.Outlined.Sell, "Open Compares is free. It has no subscription or charges of its own.")
     }

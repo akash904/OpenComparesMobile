@@ -139,15 +139,15 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
     val keyboardController = LocalSoftwareKeyboardController.current
     val settings = viewModel.settings
 
-    // Location: ask once on start, and start updates as soon as permission exists.
+    // Location: start updates as soon as permission exists. Asked for on start, but not over the
+    // first-run setup (see showSetup below), which says why first and asks at its delivery step.
     val locationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted -> if (granted) AppLocation.initialize(context) }
-    LaunchedEffect(Unit) {
-        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
-            PackageManager.PERMISSION_GRANTED
-        if (granted) AppLocation.initialize(context) else locationPermission.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+    val locationGranted = {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
     }
+    LaunchedEffect(Unit) { if (locationGranted()) AppLocation.initialize(context) }
     val requestLocation = { locationPermission.launch(Manifest.permission.ACCESS_FINE_LOCATION) }
 
     // WebViews live here for the life of the screen, independent of grid or fullscreen.
@@ -436,7 +436,9 @@ fun CompareScreen(viewModel: CompareViewModel = viewModel()) {
     LaunchedEffect(settings != null, chatGptState is AccountState.Loading) {
         val loaded = settings ?: return@LaunchedEffect
         if (showSetup == null && chatGptState !is AccountState.Loading) {
-            showSetup = !loaded.setupDone && chatGptState !is AccountState.SignedIn
+            val firstRun = !loaded.setupDone && chatGptState !is AccountState.SignedIn
+            showSetup = firstRun
+            if (!firstRun && !locationGranted()) requestLocation()
         }
     }
     LaunchedEffect(setupStep, showSetup) {
